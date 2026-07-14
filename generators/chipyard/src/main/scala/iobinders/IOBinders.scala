@@ -553,8 +553,10 @@ class WithGCDBusyPunchthrough extends OverrideIOBinder({
 
 class WithMotorPunchthrough extends OverrideIOBinder({
   (system: CanHavePeripheryMotor) => system.motor.map { motor =>
-    val io_motor = IO(new chipyard.example.MotorIO).suggestName("motor")
-    io_motor := motor
+    // 채널 수는 실물 포트에서 타입을 복제해 얻는다 (MotorIO가 nChannels 인자를 받게 됨)
+    val io_motor = IO(chiselTypeOf(motor.getWrappedValue)).suggestName("motor")
+    // encA/encB 입력이 섞여 있어 := 불가 → <>
+    io_motor <> motor.getWrappedValue
     (Seq(MotorPort(() => io_motor)), Nil)
   }.getOrElse((Nil, Nil))
 })

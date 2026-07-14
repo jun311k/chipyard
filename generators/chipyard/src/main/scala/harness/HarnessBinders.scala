@@ -326,3 +326,23 @@ class WithResetFromHarness extends HarnessBinder({
   }
 })
 
+
+// 시뮬용 모터 하네스 바인더.
+// 출력(ena/in1/in2)은 관찰만 하고(VCD), 엔코더 입력(encA/encB)에는 가짜 쿼드러처
+// 자극을 물린다 → motor-sim.c가 position 증가까지 자가검증할 수 있다.
+// encA/encB는 칩 입력이라 이 바인더 없이는 미초기화로 elaboration이 실패한다.
+class WithSimMotorEncoder(phaseCycles: Int = 16) extends HarnessBinder({
+  case (th: HasHarnessInstantiators, port: MotorPort, chipId: Int) => {
+    withClockAndReset(th.harnessBinderClock, th.harnessBinderReset) {
+      port.io.ch.foreach { ch =>
+        // phaseCycles 하네스 클럭마다 그레이코드 위상 1스텝: (A,B) 00→01→11→10 (up 방향)
+        // 4x 디코딩이라 스텝마다 position +1 → phaseCycles*4 클럭에 4카운트
+        val (_, tick) = Counter(true.B, phaseCycles)
+        val phase = RegInit(0.U(2.W))
+        when(tick) { phase := phase + 1.U }
+        ch.encA := phase(1)
+        ch.encB := phase(1) ^ phase(0)
+      }
+    }
+  }
+})
