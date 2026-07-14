@@ -32,8 +32,6 @@ set(CMAKE_OBJCOPY       "${TOOLCHAIN_PREFIX}objcopy")
 set(CMAKE_OBJDUMP       "${TOOLCHAIN_PREFIX}objdump")
 set(CMAKE_SIZE          "${TOOLCHAIN_PREFIX}size")
 
-
-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY     "${CMAKE_BINARY_DIR}/..")
 set(CMAKE_EXECUTABLE_SUFFIX            ".riscv")
 
 
@@ -42,7 +40,7 @@ set(CMAKE_EXECUTABLE_SUFFIX            ".riscv")
 #################################
 
 # CPU architecture
-set(ARCH                "rv64imafd")
+set(ARCH                "rv64imafdv")
 set(ABI                 "lp64d")
 set(CMODEL              "medany")
 set(ARCH_FLAGS          -march=${ARCH} -mabi=${ABI} -mcmodel=${CMODEL})
@@ -63,30 +61,67 @@ add_compile_options(${SPEC_FLAGS})
 add_link_options(-static)
 add_link_options(${SPEC_FLAGS})
 add_link_options(-T ${LINKER_SCRIPT})
+add_link_options(-Wl,-u,_printf_float)
 
 
 #################################
 # Build
 #################################
 
-add_executable(pwm pwm.c)
-add_executable(blkdev blkdev.c)
-add_executable(accum accum.c)
-add_executable(charcount charcount.c)
-add_executable(cpp-hello cpp-hello.cpp)
-add_executable(nic-loopback nic-loopback.c)
-add_executable(big-blkdev big-blkdev.c)
-add_executable(pingd pingd.c)
-add_executable(streaming-passthrough streaming-passthrough.c)
-add_executable(streaming-fir streaming-fir.c)
-add_executable(nvdla nvdla.c)
-add_executable(spiflashread spiflashread.c)
-add_executable(spiflashwrite spiflashwrite.c)
-add_executable(fft fft.c)
-add_executable(gcd gcd.c)
-add_executable(hello hello.c)
-add_executable(mt-hello mt-hello.c)
-add_executable(symmetric symmetric.c)
+# add_executable(pwm pwm.c)
+# add_executable(blkdev blkdev.c)
+# add_executable(accum accum.c)
+# add_executable(charcount charcount.c)
+# add_executable(cpp-hello cpp-hello.cpp)
+# add_executable(nic-loopback nic-loopback.c)
+# add_executable(big-blkdev big-blkdev.c)
+# add_executable(pingd pingd.c)
+# add_executable(streaming-passthrough streaming-passthrough.c)
+# add_executable(streaming-fir streaming-fir.c)
+# add_executable(nvdla nvdla.c)
+# add_executable(spiflashread spiflashread.c)
+# add_executable(spiflashwrite spiflashwrite.c)
+# add_executable(fft fft.c)
+# add_executable(gcd gcd.c)
+# add_executable(hello hello.c)
+# add_executable(mt-hello mt-hello.c)
+# add_executable(symmetric symmetric.c)
+#add_executable(vadd_test vadd_test.c)
+#add_executable(matmul matmul.c)
+
+# PID_scalar_float
+# add_executable(pid_scalar_1f pid_scalar_1f.c)
+# add_executable(pid_scalar_2f pid_scalar_2f.c)
+# add_executable(pid_scalar_4f pid_scalar_4f.c)
+# add_executable(pid_scalar_8f pid_scalar_8f.c)
+
+# PID_scalar_double
+# add_executable(pid_scalar_2 pid_scalar_2.c)
+# add_executable(pid_scalar_4 pid_scalar_4.c)
+# add_executable(pid_scalar_8 pid_scalar_8.c)
+
+# PID_vector_float
+# add_executable(pid_vector_1f pid_vector_1f.c)
+# add_executable(pid_vector_2f pid_vector_2f.c)
+# add_executable(pid_vector_4f pid_vector_4f.c)
+# add_executable(pid_vector_8f pid_vector_8f.c)
+
+# # PID_vector_double
+# add_executable(pid_vector_1d pid_vector_1d.c)
+# add_executable(pid_vector_2d pid_vector_2d.c)
+# add_executable(pid_vector_4d pid_vector_4d.c)
+# add_executable(pid_vector_8d pid_vector_8d.c)
+#add_executable(rmsNorm rmsNorm.c)
+
+# vfpid
+add_executable(vfpid_4f vfpid_4f.c)
+add_executable(vfpid_4d vfpid_4d.c)
+
+# add_executable(test_vector_csr test_vector_csr.c)
+add_executable(pid_scalar_float_optimized pid_scalar_float_optimized.c)
+add_executable(pid_scalar_double_optimized pid_scalar_double_optimized.c)
+add_executable(pid_vector_float_optimized pid_vector_float_optimized.c)
+add_executable(pid_vector_double_optimized pid_vector_double_optimized.c)
 
 #################################
 # Disassembly
@@ -98,8 +133,8 @@ add_custom_target(dump ALL)
 # Function to add disassembly target for an executable
 function(add_dump_target target_name)
     add_custom_target(${target_name}-dump
-        BYPRODUCTS ${CMAKE_SOURCE_DIR}/${target_name}.dump
-        COMMAND ${CMAKE_OBJDUMP} -D $<TARGET_FILE:${target_name}> > ${CMAKE_SOURCE_DIR}/${target_name}.dump
+        BYPRODUCTS ${CMAKE_BINARY_DIR}/${target_name}.dump
+        COMMAND ${CMAKE_OBJDUMP} -D $<TARGET_FILE:${target_name}> > ${CMAKE_BINARY_DIR}/${target_name}.dump
         DEPENDS ${target_name}
         COMMENT "Generating disassembly for ${target_name}"
     )
@@ -107,25 +142,64 @@ function(add_dump_target target_name)
     add_dependencies(dump ${target_name}-dump)
 endfunction()
 
-add_dump_target(pwm)
-add_dump_target(blkdev)
-add_dump_target(accum)
-add_dump_target(charcount)
-add_dump_target(cpp-hello)
-add_dump_target(nic-loopback)
-add_dump_target(big-blkdev)
-add_dump_target(pingd)
-add_dump_target(streaming-passthrough)
-add_dump_target(streaming-fir)
-add_dump_target(nvdla)
-add_dump_target(spiflashread)
-add_dump_target(spiflashwrite)
-add_dump_target(fft)
-add_dump_target(gcd)
-add_dump_target(hello)
-add_dump_target(mt-hello)
-add_dump_target(symmetric)
+# add_dump_target(pwm)
+# add_dump_target(blkdev)
+# add_dump_target(accum)
+# add_dump_target(charcount)
+# add_dump_target(cpp-hello)
+# add_dump_target(nic-loopback)
+# add_dump_target(big-blkdev)
+# add_dump_target(pingd)
+# add_dump_target(streaming-passthrough)
+# add_dump_target(streaming-fir)
+# add_dump_target(nvdla)
+# add_dump_target(spiflashread)
+# add_dump_target(spiflashwrite)
+# add_dump_target(fft)
+# add_dump_target(gcd)
+# add_dump_target(hello)
+# add_dump_target(mt-hello)
+# add_dump_target(symmetric)
+# add_dump_target(vadd_test)
+# add_dump_target(matmul)
 
+# PID_scalar_float
+# add_dump_target(pid_scalar_1f)
+# add_dump_target(pid_scalar_2f)
+# add_dump_target(pid_scalar_4f)
+# add_dump_target(pid_scalar_8f)
+
+# PID_scalar_double
+# add_dump_target(pid_scalar_4)
+# add_dump_target(pid_scalar_2)
+# add_dump_target(pid_scalar_8)
+# add_dump_target(pid_vector_1d)
+# add_dump_target(pid_vector_2d)
+# add_dump_target(pid_vector_3d)
+# add_dump_target(pid_vector_4d)
+
+# PID_vector_float
+# add_dump_target(pid_vector_1f)
+# add_dump_target(pid_vector_2f)
+# add_dump_target(pid_vector_4f)
+# add_dump_target(pid_vector_8f)
+
+# # PID_vector_double
+# add_dump_target(pid_vector_1d)
+# add_dump_target(pid_vector_2d)
+# add_dump_target(pid_vector_4d)
+# add_dump_target(pid_vector_8d)
+
+# vfpid
+add_dump_target(vfpid_4f)
+add_dump_target(vfpid_4d)
+
+# add_dump_target(rmsNorm)
+# add_dump_target(test_vector_csr)
+add_dump_target(pid_scalar_float_optimized)
+add_dump_target(pid_scalar_double_optimized)
+add_dump_target(pid_vector_float_optimized)
+add_dump_target(pid_vector_double_optimized)
 
 # Add custom command to generate spiflash.img from spiflash.py
 add_custom_command(

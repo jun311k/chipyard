@@ -20,6 +20,8 @@ import icenet._
 import chipyard.clocking.{ChipyardPRCIControlKey}
 import chipyard.harness.{HarnessClockInstantiatorKey}
 
+import saturn.common.{VectorParams}
+
 class WithBootROM extends Config((site, here, up) => {
   case BootROMLocated(x) => {
     val chipyardBootROM = new File(s"./generators/testchipip/bootrom/bootrom.rv${site(MaxXLen)}.img")
@@ -361,3 +363,18 @@ class FireSimLargeBoomSV39CospikeConfig extends Config(
   new WithFireSimConfigTweaks++
   new freechips.rocketchip.rocket.WithSV39 ++
   new chipyard.LargeBoomV3Config)
+
+class FireSimSaturnGemminiConfig extends Config(
+  new freechips.rocketchip.subsystem.WithExtMemSize((1L << 30) * 8) ++
+  new WithDefaultFireSimBridges ++
+  new WithFireSimConfigTweaks ++
+  new saturn.rocket.WithRocketVectorUnit(256, 128, VectorParams.refParams) ++
+  new chipyard.GemminiRocketConfig  
+)
+
+class FireSimSaturnConfig extends Config(
+  new freechips.rocketchip.subsystem.WithExtMemSize((1L << 30) * 8) ++
+  new WithDefaultFireSimBridges ++
+  new WithFireSimConfigTweaks ++
+  new chipyard.REFV512D256RocketConfig
+)

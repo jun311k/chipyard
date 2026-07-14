@@ -48,6 +48,12 @@ class REFV512D256RocketConfig extends Config(
   new freechips.rocketchip.rocket.WithNHugeCores(1) ++
   new chipyard.config.AbstractConfig)
 
+class REFV256D256RocketConfig extends Config(
+  new saturn.rocket.WithRocketVectorUnit(256, 256, VectorParams.refParams) ++
+  new chipyard.config.WithSystemBusWidth(256) ++
+  new freechips.rocketchip.rocket.WithNHugeCores(1) ++
+  new chipyard.config.AbstractConfig)
+
 class DMAV256D256RocketConfig extends Config(
   new saturn.rocket.WithRocketVectorUnit(256, 256, VectorParams.dmaParams) ++
   new chipyard.config.WithSystemBusWidth(256) ++
