@@ -71,6 +71,7 @@ add_link_options(-Wl,-u,_printf_float)
 # motor (L298N MMIO peripheral)
 add_executable(motor motor.c)
 add_executable(motor-sim motor-sim.c)
+add_executable(motor-pid motor-pid.c)   # VFPID 폐루프 속도 제어 데모
 
 # add_executable(pwm pwm.c)
 # add_executable(blkdev blkdev.c)
@@ -149,6 +150,7 @@ endfunction()
 # motor (L298N MMIO peripheral)
 add_dump_target(motor)
 add_dump_target(motor-sim)
+add_dump_target(motor-pid)
 
 # add_dump_target(pwm)
 # add_dump_target(blkdev)

@@ -38,7 +38,7 @@ class GCDHLSRocketConfig extends Config(
 //   - WithMotorPunchthrough : ChipTop 경계로 motor IO 뽑기 (GCD busy와 동일 패턴, 시뮬에선 dangling)
 //   - AbstractConfig 기반이라 HTIF/serial 있음 → printf/tohost 종료 동작 (FPGA config는 SerialTLKey=Nil이라 안 됨)
 class MotorRocketConfig extends Config(
-  new chipyard.harness.WithSimMotorEncoder ++       // 하네스에서 encA/encB에 가짜 쿼드러처 자극 (입력 미초기화 방지 + 디코더 검증)
+  new chipyard.harness.WithSimMotorPlant() ++       // 하네스 가짜 모터: PWM에 반응해 쿼드러처 생성 (폐루프 가능)
   new chipyard.iobinders.WithMotorPunchthrough ++
   new chipyard.example.WithMotor() ++
   new freechips.rocketchip.rocket.WithNHugeCores(1) ++
@@ -52,7 +52,7 @@ class MotorRocketConfig extends Config(
 //     하드코딩으로 읽으므로 dLen<256이면 bit index out-of-range로 elaboration 실패.
 //   - AbstractConfig 기반이라 HTIF/serial 있음 → printf/tohost 종료 동작
 class SaturnMotorRocketConfig extends Config(
-  new chipyard.harness.WithSimMotorEncoder ++                                               // 하네스 쿼드러처 자극 (encA/encB 드라이브)
+  new chipyard.harness.WithSimMotorPlant() ++                                               // 하네스 가짜 모터 (PWM 반응형 → 폐루프 데모 가능)
   new chipyard.iobinders.WithMotorPunchthrough ++                                           // ChipTop 경계로 motor IO 뽑기
   new chipyard.example.WithMotor() ++                                                       // 모터 peripheral (base=0x4000, 2채널+엔코더)
   new saturn.rocket.WithRocketVectorUnit(512, 256, saturn.common.VectorParams.refParams) ++ // Saturn VPU (VLEN=512, DLEN=256)

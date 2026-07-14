@@ -346,3 +346,54 @@ class WithSimMotorEncoder(phaseCycles: Int = 16) extends HarnessBinder({
     }
   }
 })
+
+// 시뮬용 "가짜 모터"(플랜트 모델) — 폐루프 제어 데모용.
+// WithSimMotorEncoder(정속 자극)와 달리, 칩이 내보내는 PWM에 실제로 반응한다:
+//   1) duty 측정 : 1024클럭 윈도우 동안 ena를 부호 적산 (+in1 / -in2) → 부호 있는 duty (±1024)
+//   2) 관성 모델 : vel += (duty - vel) >> tauShift  (1차 지연, tau ≈ 2^tauShift 윈도우)
+//   3) 쿼드러처  : NCO가 매 클럭 vel을 적산, ±ncoThresh 넘을 때마다 위상 ±1스텝
+//
+// 클럭 도메인 주의: 이 모델은 하네스 클럭(100MHz)에서 돌고 칩은 500MHz다 (비율 5).
+// SW가 칩 사이클 기준 TICK=16384로 속도를 재므로, "counts/칩틱 ≈ duty 값"이 되려면
+//   ncoThresh = 16384 / (칩클럭/하네스클럭) = 16384/5 ≈ 3277
+// 로 잡아야 한다. 클럭 설정을 바꾸면 이 값도 같이 조정할 것.
+class WithSimMotorPlant(tauShift: Int = 1, ncoThresh: Int = 3277) extends HarnessBinder({
+  case (th: HasHarnessInstantiators, port: MotorPort, chipId: Int) => {
+    withClockAndReset(th.harnessBinderClock, th.harnessBinderReset) {
+      port.io.ch.foreach { ch =>
+        // ── 1) 부호 있는 duty 적산 (윈도우 1024클럭) ──
+        val winCnt = RegInit(0.U(10.W))
+        winCnt := winCnt + 1.U
+        val acc = RegInit(0.S(20.W))
+        val delta = Mux(ch.ena && ch.in1, 1.S(2.W), Mux(ch.ena && ch.in2, (-1).S(2.W), 0.S(2.W)))
+        val accNext = acc + delta
+
+        // ── 2) 1차 지연 속도 모델 (윈도우 끝마다 갱신) ──
+        val vel = RegInit(0.S(20.W))
+        when (winCnt.andR) {                       // 윈도우 끝 (1023)
+          vel := vel + ((accNext - vel) >> tauShift)
+          acc := 0.S
+        } .otherwise {
+          acc := accNext
+        }
+
+        // ── 3) NCO → 쿼드러처 생성 (vel 부호 = 회전 방향) ──
+        val TH = ncoThresh
+        val nco = RegInit(0.S(20.W))
+        val phase = RegInit(0.U(2.W))
+        val ncoNext = nco + vel
+        when (ncoNext >= TH.S) {
+          nco := ncoNext - TH.S
+          phase := phase + 1.U                     // 00→01→11→10 = up
+        } .elsewhen (ncoNext <= (-TH).S) {
+          nco := ncoNext + TH.S
+          phase := phase - 1.U                     // 역방향 = down
+        } .otherwise {
+          nco := ncoNext
+        }
+        ch.encA := phase(1)
+        ch.encB := phase(1) ^ phase(0)
+      }
+    }
+  }
+})
