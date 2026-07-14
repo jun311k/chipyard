@@ -1,7 +1,7 @@
 package chipyard.fpga.vcu118
 
 import sys.process._
-
+import saturn.common.{VectorParams}
 import org.chipsalliance.cde.config.{Config, Parameters}
 import freechips.rocketchip.subsystem.{SystemBusKey, PeripheryBusKey, ControlBusKey, ExtMem}
 import freechips.rocketchip.devices.debug.{DebugModuleKey, ExportDebug, JTAG}
@@ -71,6 +71,7 @@ class BoomVCU118Config extends Config(
   new chipyard.MegaBoomV3Config
 )
 
+
 class WithFPGAFrequency(fMHz: Double) extends Config(
   new chipyard.harness.WithHarnessBinderClockFreqMHz(fMHz) ++
   new chipyard.config.WithSystemBusFrequency(fMHz) ++
@@ -84,3 +85,34 @@ class WithFPGAFreq25MHz extends WithFPGAFrequency(25)
 class WithFPGAFreq50MHz extends WithFPGAFrequency(50)
 class WithFPGAFreq75MHz extends WithFPGAFrequency(75)
 class WithFPGAFreq100MHz extends WithFPGAFrequency(100)
+
+class UnstopXInhibitCycleRocketWontolicVCU118Config extends Config(
+  new WithFPGAFrequency(50) ++
+  new WithVCU118Tweaks ++
+  new gemmini.DefaultGemminiConfig ++
+  new freechips.rocketchip.rocket.WithNHugeCores(1) ++
+  new chipyard.config.AbstractConfig)
+
+class RocketWontolicSaturnVCU118Config extends Config(
+  new WithFPGAFrequency(50) ++
+  new WithVCU118Tweaks ++
+  new gemmini.DefaultGemminiConfig ++
+  new saturn.rocket.WithRocketVectorUnit(256, 64, VectorParams.refParams) ++
+  new freechips.rocketchip.rocket.WithNHugeCores(1) ++
+  new chipyard.config.AbstractConfig)
+
+class AraRocketWontolicVCU118Config extends Config(
+  new WithFPGAFrequency(50) ++
+  new WithVCU118Tweaks ++
+  new gemmini.DefaultGemminiConfig ++
+  new ara.WithAraRocketVectorUnit(4096, 2) ++
+  new freechips.rocketchip.rocket.WithNHugeCores(1) ++
+  new chipyard.config.AbstractConfig)
+
+class RocketMotorVCU118Config extends Config(
+  new chipyard.fpga.vcu118.WithMotorHarness ++       // ③ J53 핀 연결
+  new chipyard.iobinders.WithMotorPunchthrough ++    // ② ChipTop IO 뚫기
+  new chipyard.example.WithMotor ++                  // ① 모터 peripheral 켜기
+  new WithFPGAFreq75MHz ++                            // 100MHz setup 타이밍 -0.184ns 실패 → 75MHz로 여유 확보
+  new RocketVCU118Config                             // 베이스 (Rocket + VCU118)
+)

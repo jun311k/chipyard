@@ -30,3 +30,14 @@ project/project/
 .classpath_cache/
 .vscode/
 tests/build/
+
+# ── 모터/FPGA 브링업 부산물 (커밋 제외) ──
+*.jou
+vivado_*.backup.jou
+vivado_pid*.debug
+vivado_pid*.str
+.Xil/
+# 대용량 Saturn 백업 아카이브
+generators/saturn.zip
+# 컴파일된 모터 리눅스 유저스페이스 바이너리 (software/motor-linux/motor.c에서 빌드)
+software/motor-linux/motor_linux

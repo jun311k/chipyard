@@ -1,0 +1,65 @@
+당신은 완성된 하드웨어 프로젝트의 기술 발표 자료를 만드는 것을 돕습니다.
+
+## 조정 항목 (먼저 이 값에 맞춰 작성)
+- 청중: [연구실 동료/교수님 — FPGA·RISC-V 기초는 있으나 Chipyard는 모름]
+- 길이: [약 15분 / 8장 슬라이드]
+- 언어: [한국어]
+- 형식: [발표 슬라이드 — 슬라이드별 제목 + 핵심 불릿 3~5개 + 다이어그램/코드 설명]
+
+## 자료 위치 (반드시 먼저 읽을 것)
+같은 폴더 `report/`의 문서들을 읽고 사실을 이 문서에서만 가져올 것:
+- `26-07-03.md`   — SoC에 모터 peripheral 통합 + 비트스트림 빌드
+- `26-07-04.md`   — RTL 시뮬(verilator) 검증
+- `26-07-09.md`   — 제어 아키텍처/개루프 vs 폐루프 논의, 엔코더 방향 확정
+- `26-07-13.md`   — 실물 브링업(SD 리눅스 부팅 → 실제 모터 회전 성공)
+- `l298n-motor-mmio-peripheral.md` — 실험 요약(레지스터맵/핀맵/전원/빌드/검증)
+- `handoff-encoder-closed-loop.md` — 다음 단계(엔코더 폐루프) 방향
+필요하면 `generators/chipyard/src/main/scala/example/MotorControl.scala`(peripheral 소스)와
+`software/motor-linux/motor.c`(제어 프로그램)도 참고.
+
+## 프로젝트 한 줄 요약
+VCU118 FPGA에서 L298N 드라이버로 DC 모터를 돌리기 위해, 검증된 PWM/방향 로직을
+Chipyard RISC-V SoC의 MMIO(TileLink) peripheral로 통합하고, 실제 리눅스에서 소프트웨어로
+모터를 제어하기까지의 전 과정. (물리 하드웨어 제작 + SoC 내부 구조 파악 둘 다 포함)
+
+## 발표가 전달해야 할 두 축
+1. "구조 파악" — Chipyard/RocketChip에서 CPU가 어떻게 하드웨어를 제어하는지(MMIO·버스·
+   주소디코더·diplomacy)를 청중이 이해하게 만들 것. 이 프로젝트의 절반은 "구조 학습"이었음.
+2. "직접 만든 것" — 실제로 짠 Chisel peripheral + 물리 배선 + 리눅스 브링업 + 회전 결과.
+
+## 권장 슬라이드 구성 (스토리 아크)
+1. 표지 + 한 줄 목표 (SW write 한 줄로 실제 모터가 도는 그림)
+2. 동기/목표: Step1(순수 Vivado로 PWM 검증 완료) → Step2(SoC 통합)로 넘어온 이유
+3. 배경 개념: MMIO란? = 하드웨어 레지스터를 CPU 메모리 주소공간에 끼워넣어 load/store로 제어
+   (물리주소 0x4000, 베어메탈=물리 직접 / 리눅스=/dev/mem·mmap)
+4. 큰 그림: 신호가 지나는 3계층 체인 다이어그램
+   [① 모터 peripheral] → [② ChipTop 경계(IOBinder)] → [③ VCU118 harness(J53 핀)]
+5. 핵심 메커니즘 ①: TileLink 버스 + "2단계 주소 디코더"
+   (크로스바=어느 장치 / regmap=어느 레지스터, AddressSet 4KB 창)
+6. 핵심 메커니즘 ②: diplomacy 2단계 elaboration (설계도 LazyModule ↔ 실제회로 module/Impl)
+7. 만든 것 ①: MotorControl.scala — PWM 카운터 로직(Step1 Verilog→Chisel) + regmap 4개 레지스터
+   (CTRL/DUTY/PERIOD/COUNT), 레지스터맵 표
+8. 만든 것 ②: 신호를 핀까지 빼는 배선 — IOBinder(MotorPort 토큰) + HarnessBinder(N28/M30/N30, LVCMOS12)
+   + Config 조각(++) 조립
+9. RTL→비트스트림: firrtl 엘라보레이션 검증 → 합성/배치배선. **타이밍 이슈**(100MHz -0.184ns 실패
+   → 75MHz로 해결, setup vs hold 구분) — "문제→진단→해결" 사례로
+10. 물리 하드웨어 제작: L298N 배선(ENA/IN1/IN2), J53(1.2V뱅크→LVCMOS12→레벨시프터→3.3V),
+    전원(18650 2직렬), **GND 공통** 등 실제 회로
+11. 소프트웨어/리눅스 브링업: firemarshal 이미지 + SD 부팅(부트롬 SPI_CLK=400, DTB는 비트스트림에서)
+    + 커널 MMC/EXT4 활성 → motor.c(/dev/mem)로 레지스터 write
+12. 결과(하이라이트): **실제 모터 회전 성공** — SW `motor_linux 5000 0` 한 줄이 전 체인을 타고 회전.
+    50%는 약함→100%(duty=period) 회전.
+13. 겪은 문제 & 교훈: 타이밍(주파수↓), clean 재빌드, firemarshal 3종 이슈(fortran/openmp·
+    guestmount·MMC), 보드는 켜져있으면 계속 돎 등 실전 팁
+14. 다음 단계: 개루프의 한계("돈다"만 증명, RPM 모름) → **엔코더 폐루프/쿼드러처 디코더**로 확장
+
+## 작성 지침
+- 슬라이드당 텍스트 최소화, **다이어그램 우선**(특히 4번 3계층 체인, 5번 2단계 디코더).
+- 코드는 핵심 3~5줄만 발췌(regmap, r[CTRL]=1 등)하고 "이 한 줄이 무엇을 하는지" 설명.
+- "왜 이렇게 했나"의 인사이트를 넣을 것(예: PWM을 SW 아닌 HW peripheral로 만든 이유 = CPU와
+  무관하게 정밀·연속 타이밍을 HW가 담당).
+- 발표 흐름에 "학습 여정"(막힘→이해→해결)을 녹여 스토리로. 마지막에 한 문장 결론.
+- 사실·수치(핀번호, 주소, 주파수, 타이밍 수치 등)는 report 문서에서 정확히 인용, 지어내지 말 것.
+
+먼저 위 문서들을 읽고, 그다음 슬라이드별 (제목 / 불릿 / 다이어그램·코드 설명 / 발표 노트)
+형식으로 출력해 주세요.

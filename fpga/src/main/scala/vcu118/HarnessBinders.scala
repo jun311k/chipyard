@@ -50,3 +50,25 @@ class WithJTAG extends HarnessBinder({
 
   }
 })
+
+class WithMotorHarness extends HarnessBinder({
+  case (th: VCU118FPGATestHarnessImp, port: MotorPort, chipId: Int) => {
+    // 1) FPGA 최상위에 출력 핀 3개 생성
+    val ena = IO(Output(Bool())).suggestName("motor_ena")
+    val in1 = IO(Output(Bool())).suggestName("motor_in1")
+    val in2 = IO(Output(Bool())).suggestName("motor_in2")
+
+    // 2) 토큰의 신호를 그 핀에 연결
+    ena := port.io.ena
+    in1 := port.io.in1
+    in2 := port.io.in2
+
+    // 3) 각 핀을 실제 패키지 핀 + IOSTANDARD에 constraint
+    th.vcu118Outer.xdc.addPackagePin(ena, "N28")
+    th.vcu118Outer.xdc.addIOStandard(ena, "LVCMOS12")
+    th.vcu118Outer.xdc.addPackagePin(in1, "M30")
+    th.vcu118Outer.xdc.addIOStandard(in1, "LVCMOS12")
+    th.vcu118Outer.xdc.addPackagePin(in2, "N30")
+    th.vcu118Outer.xdc.addIOStandard(in2, "LVCMOS12")
+  }
+})

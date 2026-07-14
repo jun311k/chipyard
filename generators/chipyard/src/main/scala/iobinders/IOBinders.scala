@@ -40,6 +40,7 @@ import testchipip.tsi.{CanHavePeripheryUARTTSI, UARTTSIIO}
 import icenet.{CanHavePeripheryIceNIC, SimNetwork, NicLoopback, NICKey, NICIOvonly}
 import chipyard.{CanHaveMasterTLMemPort, ChipyardSystem, ChipyardSystemModule}
 import chipyard.example.{CanHavePeripheryGCD}
+import chipyard.example.{CanHavePeripheryGCD, CanHavePeripheryMotor}
 
 import scala.reflect.{ClassTag}
 
@@ -547,5 +548,13 @@ class WithGCDBusyPunchthrough extends OverrideIOBinder({
     val io_gcd_busy = IO(Output(Bool()))
     io_gcd_busy := busy
     (Seq(GCDBusyPort(() => io_gcd_busy)), Nil)
+  }.getOrElse((Nil, Nil))
+})
+
+class WithMotorPunchthrough extends OverrideIOBinder({
+  (system: CanHavePeripheryMotor) => system.motor.map { motor =>
+    val io_motor = IO(new chipyard.example.MotorIO).suggestName("motor")
+    io_motor := motor
+    (Seq(MotorPort(() => io_motor)), Nil)
   }.getOrElse((Nil, Nil))
 })

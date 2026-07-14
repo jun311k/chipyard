@@ -33,6 +33,16 @@ class GCDHLSRocketConfig extends Config(
   new freechips.rocketchip.rocket.WithNHugeCores(1) ++
   new chipyard.config.AbstractConfig)
 
+// L298N 모터 MMIO peripheral 시뮬용 config (verilator/VCS).
+//   - WithMotor             : peripheral(MotorKey) 켜기 (base=0x4000)
+//   - WithMotorPunchthrough : ChipTop 경계로 motor IO 뽑기 (GCD busy와 동일 패턴, 시뮬에선 dangling)
+//   - AbstractConfig 기반이라 HTIF/serial 있음 → printf/tohost 종료 동작 (FPGA config는 SerialTLKey=Nil이라 안 됨)
+class MotorRocketConfig extends Config(
+  new chipyard.iobinders.WithMotorPunchthrough ++
+  new chipyard.example.WithMotor() ++
+  new freechips.rocketchip.rocket.WithNHugeCores(1) ++
+  new chipyard.config.AbstractConfig)
+
 // DOC include start: InitZeroRocketConfig
 class InitZeroRocketConfig extends Config(
   new chipyard.example.WithInitZero(0x88000000L, 0x1000L) ++   // add InitZero
