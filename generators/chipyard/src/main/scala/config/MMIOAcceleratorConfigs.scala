@@ -43,6 +43,21 @@ class MotorRocketConfig extends Config(
   new freechips.rocketchip.rocket.WithNHugeCores(1) ++
   new chipyard.config.AbstractConfig)
 
+// Saturn VPU + L298N 모터 결합 시뮬용 config (verilator/VCS).
+//   - saturn REFV512D256 벡터유닛(VPU, VFPID 지원)으로 제어 연산 + WithMotor MMIO로 PWM 출력
+//   - Gemmini 제외 (VPU + 모터만). 님 VPU 기준 config(FireSimSaturnConfig가 쓰는 REFV512D256)에
+//     모터 peripheral을 얹은 형태. VLEN=512, DLEN=256.
+//   - DLEN=256 필수: CustomExecutionUnit(VFPID)이 256b element group의 lane 0~3(double)/0~6(float)을
+//     하드코딩으로 읽으므로 dLen<256이면 bit index out-of-range로 elaboration 실패.
+//   - AbstractConfig 기반이라 HTIF/serial 있음 → printf/tohost 종료 동작
+class SaturnMotorRocketConfig extends Config(
+  new chipyard.iobinders.WithMotorPunchthrough ++                                           // ChipTop 경계로 motor IO 뽑기
+  new chipyard.example.WithMotor() ++                                                       // 모터 peripheral (base=0x4000)
+  new saturn.rocket.WithRocketVectorUnit(512, 256, saturn.common.VectorParams.refParams) ++ // Saturn VPU (VLEN=512, DLEN=256)
+  new chipyard.config.WithSystemBusWidth(256) ++                                            // DLEN=256에 맞춰 SBus 폭 확대
+  new freechips.rocketchip.rocket.WithNHugeCores(1) ++
+  new chipyard.config.AbstractConfig)
+
 // DOC include start: InitZeroRocketConfig
 class InitZeroRocketConfig extends Config(
   new chipyard.example.WithInitZero(0x88000000L, 0x1000L) ++   // add InitZero
