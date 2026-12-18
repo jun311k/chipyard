@@ -1,0 +1,19 @@
+diff --git a/xilinx/common/tcl/synth.tcl b/xilinx/common/tcl/synth.tcl
+index f3501850c91fcf7ee392fed9b3f9af6e3e259e12..f4f825fc42e9d66577c15ced0b9fd2f6618da0dd 100644
+--- a/xilinx/common/tcl/synth.tcl
++++ b/xilinx/common/tcl/synth.tcl
+@@ -4,7 +4,13 @@
+ read_ip [glob -directory $ipdir [file join * {*.xci}]]
+ 
+ # Synthesize the design
+-synth_design -top $top -flatten_hierarchy rebuilt
++synth_design -top $top -flatten_hierarchy rebuilt \
++    -include_dirs { \
++        /home/esca/chipyard/generators/ara/ara/hardware/deps \
++        /home/esca/chipyard/generators/ara/ara/hardware/deps/axi/include \
++        /home/esca/chipyard/generators/ara/ara/hardware/deps/axi/src \
++        /home/esca/chipyard/generators/ara/ara/hardware/deps/common_cells/src \
++    }
+ 
+ # Checkpoint the current design
+ write_checkpoint -force [file join $wrkdir post_synth]

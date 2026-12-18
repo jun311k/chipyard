@@ -1,0 +1,1572 @@
+diff --git a/src/main/scala/backend/Backend.scala b/src/main/scala/backend/Backend.scala
+index 5256b9119ddce3aef0dd123e7676f02d1f82337f..2473b6078240106695081fcd6828b48fa8687c44 100644
+--- a/src/main/scala/backend/Backend.scala
++++ b/src/main/scala/backend/Backend.scala
+@@ -55,7 +55,7 @@ class VectorBackend(implicit p: Parameters) extends CoreModule()(p) with HasVect
+   val vsissq = Module(new IssueQueue(vParams.vsissqEntries, 1))
+   val vpissq = Module(new IssueQueue(vParams.vpissqEntries, 1))
+   val vxissqs = xissParams.map(q => Module(new IssueQueue(q.depth, q.seqs.size)).suggestName(s"vxissq_${q.name}"))
+-  val vcissq = Module(new IssueQueue(2, 1)) // @@@@ Custom issue queue
++  val vcissq = if (vParams.enableVFPID) Some(Module(new IssueQueue(2, 1)).suggestName("vcissq")) else None
+ 
+   val vls = Module(new LoadSequencer)
+   val vss = Module(new StoreSequencer)
+@@ -63,13 +63,13 @@ class VectorBackend(implicit p: Parameters) extends CoreModule()(p) with HasVect
+   val vxs = xissParams.map(q => q.seqs.map(s =>
+     Module(new ExecuteSequencer(s.insns)).suggestName(s"vxs${s.name}")
+   ))
+-  val vcs = Module(new CustomSequencer(Seq(VFPID64B, VFPID32B), 7)).suggestName("vcs") // @@@@ Custom sequencer
++  val vcs = if (vParams.enableVFPID) Some(Module(new CustomSequencer(Seq(VFPID64B, VFPID32B))).suggestName("vcs")) else None
+ 
+-  val allSeqs = Seq(vls, vss, vps) ++ vxs.flatten ++ Seq(vcs) // @@@@ + custom
+-  val allIssQs = Seq(vlissq, vsissq, vpissq) ++ vxissqs ++ Seq(vcissq) // @@@@ + custom
++  val allSeqs = Seq(vls, vss, vps) ++ vxs.flatten ++ vcs.toSeq
++  val allIssQs = Seq(vlissq, vsissq, vpissq) ++ vxissqs ++ vcissq.toSeq
+ 
+   val vxus = xissParams.map(_.seqs.map(s => Module(new ExecutionUnit(s.fus)).suggestName(s"vxu${s.name}")))
+-  val vcu = Module(new CustomExecutionUnit).suggestName("vcu") // @@@@ Custom execution unit
++  val vcu = if (vParams.enableVFPID) Some(Module(new CustomExecutionUnit).suggestName("vcu")) else None
+ 
+ 
+   io.fp_req.valid := false.B
+@@ -95,7 +95,7 @@ class VectorBackend(implicit p: Parameters) extends CoreModule()(p) with HasVect
+     IssueGroup(vpissq, Seq(vps))
+   ) ++ (vxissqs.zip(vxs).map { case (q, seqs) =>
+     IssueGroup(q, seqs)
+-  }) ++ Seq(IssueGroup(vcissq, Seq(vcs))) // @@@@ + custom group
++  }) ++ vcissq.zip(vcs).map { case (q, seq) => IssueGroup(q, Seq(seq)) }
+ 
+   vlissq.io.enq.bits.reduction := false.B
+   vlissq.io.enq.bits.wide_vd := false.B
+@@ -166,22 +166,23 @@ class VectorBackend(implicit p: Parameters) extends CoreModule()(p) with HasVect
+     vxissq.io.enq.bits.pid_flag := false.B // @@@@
+   }
+ 
+-  // @@@@ Custom issue queue enq fields (no shared default loop in 1.13.0, so set all)
+-  vcissq.io.enq.bits.reduction := false.B
+-  vcissq.io.enq.bits.wide_vd := false.B
+-  vcissq.io.enq.bits.wide_vs2 := false.B
+-  vcissq.io.enq.bits.writes_mask := false.B
+-  vcissq.io.enq.bits.reads_vs1_mask := false.B
+-  vcissq.io.enq.bits.reads_vs2_mask := false.B
+-  vcissq.io.enq.bits.nf_log2 := 0.U
+-  vcissq.io.enq.bits.renv1 := false.B
+-  vcissq.io.enq.bits.renv2 := true.B  // @@@@ always read vs2
+-  vcissq.io.enq.bits.renvd := false.B
+-  vcissq.io.enq.bits.renvm := false.B
+-  vcissq.io.enq.bits.wvd := true.B    // @@@@ always write vd
+-  vcissq.io.enq.bits.scalar_to_vd0 := false.B
+-  vcissq.io.enq.bits.rs1_is_rs2 := false.B
+-  vcissq.io.enq.bits.pid_flag := vdq.io.deq.bits.opcustom // @@@@ pid flag on
++  vcissq.foreach { q =>
++    q.io.enq.bits.reduction := false.B
++    q.io.enq.bits.wide_vd := false.B
++    q.io.enq.bits.wide_vs2 := false.B
++    q.io.enq.bits.writes_mask := false.B
++    q.io.enq.bits.reads_vs1_mask := false.B
++    q.io.enq.bits.reads_vs2_mask := false.B
++    q.io.enq.bits.nf_log2 := 0.U
++    q.io.enq.bits.renv1 := false.B
++    q.io.enq.bits.renv2 := true.B
++    q.io.enq.bits.renvd := false.B
++    q.io.enq.bits.renvm := false.B
++    q.io.enq.bits.wvd := true.B
++    q.io.enq.bits.scalar_to_vd0 := false.B
++    q.io.enq.bits.rs1_is_rs2 := false.B
++    q.io.enq.bits.pid_flag := vdq.io.deq.bits.opcustom
++  }
+ 
+   val issq_stall = Wire(Vec(issGroups.size, Bool()))
+   vdq.io.deq.ready := !issq_stall.orR
+@@ -225,14 +226,10 @@ class VectorBackend(implicit p: Parameters) extends CoreModule()(p) with HasVect
+       val older_pipe_writes_vxu = vxus.flatten.map(_.io.pipe_hazards.toSeq).flatten.map { h =>
+         Mux(h.valid, h.bits.eg_oh, 0.U)
+       }.reduce(_|_)
+-      // @@@@ slot 0 = issue-cycle hazard. 이것만이 콤비 루프를 만든다:
+-      //   older_pipe_writes -> vcs.older_writes -> vcs.iss.valid -> vcu.iss.valid -> vcu.pipe_hazards(0) -> older_pipe_writes
+-      //   slot 0은 발사 사이클에 vcs.seq_hazard(wintent, 같은 사이클)와 중복이므로 여기서 제외하면 루프가 끊긴다.
+-      //   나머지 slot 1..7은 전부 registered 큐 스테이지라 iss로의 콤비 경로가 없다 → RegNext 지연 불필요.
+-      //   (이전 RegNext는 모든 슬롯을 1사이클 늦춰, tail-iss 직후 seq_hazard가 꺼진 1사이클 동안 사각지대를 만들었음.)
+-      val vcu_pipe_mask_now = vcu.io.pipe_hazards.toSeq.drop(1).map { h =>
+-        Mux(h.valid, h.bits.eg_oh, 0.U)
+-      }.foldLeft(0.U(egsTotal.W))(_|_)
++      // The VCU registers one destination bitmap for all in-flight axes.
++      val vcu_pipe_mask_now = vcu.map { unit =>
++        unit.io.hazards
++      }.getOrElse(0.U(egsTotal.W))
+       val older_pipe_writes = older_pipe_writes_vxu | vcu_pipe_mask_now
+ 
+       val older_iter_writes = vxus.flatten.map(_.io.iter_hazards.toSeq).flatten.map { h =>
+@@ -314,9 +311,9 @@ class VectorBackend(implicit p: Parameters) extends CoreModule()(p) with HasVect
+   // Mask ports are
+   // vxs0-mask, vxs1-mask, vls-mask, vss-mask, vps-mask, frontend-mask
+   val vrf = Module(new RegisterFile(
+-    reads = Seq(2 + flat_vxs.size, flat_vxs.size + 1, 1 + flat_vxs.size), // @@@@ +1 rvs2 read for custom
++    reads = Seq(2 + flat_vxs.size, flat_vxs.size, 1 + flat_vxs.size),
+     maskReads = Seq(4 + flat_vxs.size),
+-    pipeWrites = flat_vxus.size + 1, // @@@@ +1 write for custom
++    pipeWrites = flat_vxus.size,
+     llWrites = flat_vxus.size + 2 // vxus + load + reset
+   ))
+ 
+@@ -343,9 +340,19 @@ class VectorBackend(implicit p: Parameters) extends CoreModule()(p) with HasVect
+   vrf.io.pipe_writes.zip(vxus.flatten).foreach { case (w,vxu) =>
+     w := vxu.io.pipe_write
+   }
+-  vrf.io.pipe_writes(flat_vxus.size) := vcu.io.pipe_write // @@@@ custom write port
+ 
+-  vrf.io.ll_writes(0) <> load_write
++  // Merge before bank distribution: VFPID adds no bank-level write client.
++  vcu match {
++    case Some(unit) =>
++      val writeArb = Module(new RRArbiter(new VectorWrite(dLen), 2))
++      writeArb.io.in(0) <> load_write
++      writeArb.io.in(1) <> unit.io.write
++      unit.io.writePending := vrf.io.ll_pending.map { pending =>
++        pending.valid && pending.bits === unit.io.pendingEg
++      }.orR
++      vrf.io.ll_writes(0) <> writeArb.io.out
++    case None => vrf.io.ll_writes(0) <> load_write
++  }
+   vrf.io.ll_writes(1).valid     := resetting
+   vrf.io.ll_writes(1).bits.eg   := reset_ctr
+   vrf.io.ll_writes(1).bits.data := 0.U
+@@ -361,13 +368,24 @@ class VectorBackend(implicit p: Parameters) extends CoreModule()(p) with HasVect
+     vrf.io.mask_read(0)(i) <> xs.io.rvm
+   }
+ 
+-  vrf.io.read(0)(flat_vxs.length) <> vps.io.rvs2
++  // Share the permute read client before the bank crossbar. The same response
++  // bus serves both users; only the granted requester may consume it.
++  vcs match {
++    case Some(seq) =>
++      val readArb = Module(new OldestRRArbiter(2))
++      readArb.io.in(0) <> vps.io.rvs2.req
++      readArb.io.in(1) <> seq.io.rvs2.req
++      vrf.io.read(0)(flat_vxs.length).req <> readArb.io.out
++      vps.io.rvs2.resp := vrf.io.read(0)(flat_vxs.length).resp
++      seq.io.rvs2.resp := vrf.io.read(0)(flat_vxs.length).resp
++    case None => vrf.io.read(0)(flat_vxs.length) <> vps.io.rvs2
++  }
+   vps.io.rvs1.req.ready := true.B
+ 
+-  // @@@@ Custom unit: VRF rvs2 read (read group 1 extra port) + execution-unit wiring
+-  vrf.io.read(1)(flat_vxs.size) <> vcs.io.rvs2
+-  vcu.io.iss <> vcs.io.iss
+-  vcu.io.rvs2_data := vcs.io.rvs2.resp // combinational read resp aligns with iss (same as ExecuteSequencer)
++  for (unit <- vcu; seq <- vcs) {
++    unit.io.iss <> seq.io.iss
++    unit.io.rvs2_data := seq.io.rvs2.resp
++  }
+ 
+   val index_access_eg = getEgId(io.index_access.vrs, io.index_access.eidx, io.index_access.eew, false.B)
+   val index_access_eg_oh = UIntToOH(index_access_eg)
+@@ -379,8 +397,8 @@ class VectorBackend(implicit p: Parameters) extends CoreModule()(p) with HasVect
+     h.valid && h.bits.eg === index_access_eg
+   } ++ vxus.flatten.map(_.io.iter_hazards).flatten.map { h =>
+     h.valid && h.bits.eg === index_access_eg
+-  } ++ vcu.io.pipe_hazards.toSeq.map { h => // @@@@ + custom
+-    h.valid && h.bits.eg === index_access_eg
++  } ++ vcu.toSeq.map { unit =>
++    unit.io.hazards(index_access_eg)
+   }).orR || vdq.io.peek.map(i => i.valid && !(i.bits.vmu && i.bits.store)).orR
+   // TODO: this conservatively assumes a index data hazard against anything in the vdq
+ 
+@@ -459,7 +477,7 @@ class VectorBackend(implicit p: Parameters) extends CoreModule()(p) with HasVect
+   clearVat(vls.io.iss.fire && vls.io.iss.bits.tail, vls.io.iss.bits.vat)
+   clearVat(vss.io.iss.fire && vss.io.iss.bits.tail, vss.io.iss.bits.vat)
+   vxs.flatten.foreach(xs => clearVat(xs.io.iss.fire && xs.io.iss.bits.tail, xs.io.iss.bits.vat))
+-  clearVat(vcs.io.iss.fire && vcs.io.iss.bits.tail, vcs.io.iss.bits.vat) // @@@@ custom
++  vcs.foreach(seq => clearVat(seq.io.iss.fire && seq.io.iss.bits.tail, seq.io.iss.bits.vat))
+ 
+   // Signalling to frontend
+   val seq_inflight_wv0 = (allSeqs.map(_.io.seq_hazard).map { h =>
+@@ -470,15 +488,15 @@ class VectorBackend(implicit p: Parameters) extends CoreModule()(p) with HasVect
+     h.valid && (h.bits.eg < egsPerVReg.U)
+   } ++ vxus.flatten.map(_.io.iter_hazards).flatten.map { h =>
+     h.valid && (h.bits.eg < egsPerVReg.U)
+-  } ++ vcu.io.pipe_hazards.toSeq.map { h => // @@@@ + custom
+-    h.valid && (h.bits.eg < egsPerVReg.U)
++  } ++ vcu.toSeq.map { unit =>
++    unit.io.hazards(egsPerVReg-1, 0).orR
+   }).orR
+   val vdq_inflight_wv0 = vdq.io.peek.map { h =>
+     h.valid && h.bits.may_write_v0
+   }.orR
+ 
+   vm_busy := seq_inflight_wv0 || vdq_inflight_wv0
+-  io.busy := vdq.io.deq.valid || allSeqs.map(_.io.busy).orR || vxus.flatten.map(_.io.busy).asUInt.orR || vcu.io.busy || resetting // @@@@ + custom
++  io.busy := vdq.io.deq.valid || allSeqs.map(_.io.busy).orR || vxus.flatten.map(_.io.busy).asUInt.orR || vcu.map(_.io.busy).getOrElse(false.B) || resetting
+   io.set_vxsat := vxus.flatten.map(_.io.set_vxsat).asUInt.orR
+   io.set_fflags.valid := vxus.flatten.map(_.io.set_fflags.valid).asUInt.orR
+   io.set_fflags.bits  := vxus.flatten.map( xu => Mux(xu.io.set_fflags.valid, xu.io.set_fflags.bits, 0.U)).reduce(_|_)
+diff --git a/src/main/scala/backend/CustomSequencer.scala b/src/main/scala/backend/CustomSequencer.scala
+index d55c70208437f55217388376941e62b3a0d2696b..c74fd94baedf8480f09b6ea4c95623be9d9009b5 100644
+--- a/src/main/scala/backend/CustomSequencer.scala
++++ b/src/main/scala/backend/CustomSequencer.scala
+@@ -32,9 +32,7 @@ class CustomExecuteMicroOp(implicit p: Parameters) extends CoreBundle()(p) with
+ //  - a898bdc Sequencer[T]+CustomSequencerIO (read_req/pipe_write_req) →
+ //    1.13.0 PipeSequencer fixed IO: read via io.rvs2, no write-reservation port.
+ class CustomSequencer(
+-    supported_insns: Seq[VectorInstruction],
+-    maxPipeDepth:Int,
+-    exuPipeDepth: Int = 7
++    supported_insns: Seq[VectorInstruction]
+     )(implicit p: Parameters)
+     extends PipeSequencer(new CustomExecuteMicroOp)(p) {
+     // 이 시퀀서가 받을 명령인지 (커스텀 명령만 등록해서 매치)
+@@ -57,7 +55,6 @@ class CustomSequencer(
+     val next_eidx = get_next_eidx(inst.vconfig.vl, eidx, 3.U, false.B, false.B, false.B)
+     val tail = (curReg === maxReg) && (next_eidx === inst.vconfig.vl) // 현재 명령의 tail 여부
+     val curEg = getEgId(curReg, eidx, 3.U, false.B) // 현재 eg idx
+-    val pipe_stages = (exuPipeDepth - 1).U
+     val isF32 = (io.dis.bits.vconfig.vtype.vsew === 2.U) // 현재 명령이 f32 모드인지 여부
+ 
+     // 헬퍼
+@@ -192,7 +189,7 @@ class CustomSequencer(
+     }
+     val start = launch && div.io.inReady && !fast_hit // 패스트 매치 아닐때 div 연산
+     div.io.inValid := start
+-    when (start || fast_hit) {
++    when (!io.dis.fire && (start || fast_hit)) {
+       launch := false.B
+     }
+ 
+@@ -222,10 +219,10 @@ class CustomSequencer(
+         wvd_mask := FillInterleaved(egsPerVReg, custom_get_arch_mask(io.dis.bits.rs2, io.dis.bits.rd))
+     }
+     val curEgOH = UIntToOH(curEg, egsTotal)
+-    when(io.rvs2.req.fire){
++    when(io.iss.fire && !io.dis.fire){
+         rvs2_mask := rvs2_mask & ~curEgOH
+     }
+-    when(io.iss.fire){ // @@@@ 1.13.0: write commit tracked at iss.fire (no separate write-req port)
++    when(io.iss.fire && !io.dis.fire){ // @@@@ 1.13.0: write commit tracked at iss.fire (no separate write-req port)
+         wvd_mask := wvd_mask & ~curEgOH
+     }
+ 
+@@ -243,7 +240,9 @@ class CustomSequencer(
+     io.seq_hazard.bits.wintent := wvd_mask
+ 
+     // ===================== Read to VRF (1.13.0: io.rvs2) =====================
+-    io.rvs2.req.valid := haveInst && dt_inv_ready
++    // A read is consumed only together with the execution-unit token. Avoid
++    // repeatedly arbitrating the shared port while the local PID is computing.
++    io.rvs2.req.valid := haveInst && dt_inv_ready && !data_hazard && io.iss.ready
+     io.rvs2.req.bits.eg := curEg
+     io.rvs2.req.bits.oldest := inst.vat === io.vat_head // 해당 inst의 vat가 head인지 아닌지 여부
+ 
+@@ -258,7 +257,7 @@ class CustomSequencer(
+     io.iss.bits.vat := inst.vat
+     io.iss.bits.isF32 := isF32_reg
+ 
+-    when(io.iss.fire && !tail){
++    when(io.iss.fire && !tail && !io.dis.fire){
+         val next_next_eidx = get_next_eidx(inst.vconfig.vl, eidx, 3.U, false.B, false.B, false.B)
+         eidx := Mux(next_next_eidx === inst.vconfig.vl, 0.U, next_next_eidx)
+         val next_reg = Mux(next_next_eidx === inst.vconfig.vl, curReg + 1.U, curReg)
+diff --git a/src/main/scala/backend/RegisterFile.scala b/src/main/scala/backend/RegisterFile.scala
+index a7852d3b9b5d645441a7bfb89f1d050adcbda9fd..e7f1776e1602f4c86f5a582b90fa78e5c58206bd 100644
+--- a/src/main/scala/backend/RegisterFile.scala
++++ b/src/main/scala/backend/RegisterFile.scala
+@@ -55,9 +55,14 @@ class RegisterFileBank(reads: Int, maskReads: Int, rows: Int, maskRows: Int)(imp
+     val mask_read = Vec(maskReads, Flipped(new VectorReadIO))
+     val write = Input(Valid(new VectorWrite(dLen)))
+     val ll_write = Flipped(Decoupled(new VectorWrite(dLen)))
++    val ll_pending = Output(Valid(UInt(log2Ceil(egsTotal).W)))
+   })
+   val ll_write_valid = RegInit(false.B)
+   val ll_write_bits = Reg(new VectorWrite(dLen))
++  // Acceptance can precede the physical write when a pipe write occupies the
++  // bank. Iterative clients may retain their destination hazard until drained.
++  io.ll_pending.valid := ll_write_valid
++  io.ll_pending.bits := ll_write_bits.eg
+ 
+   val vrf = Mem(rows, Vec(dLen, Bool()))
+   val v0_mask = Mem(maskRows, Vec(dLen, Bool()))
+@@ -129,6 +134,7 @@ class RegisterFile(reads: Seq[Int], maskReads: Seq[Int], pipeWrites: Int, llWrit
+ 
+     val pipe_writes = Vec(pipeWrites, Input(Valid(new VectorWrite(dLen))))
+     val ll_writes = Vec(llWrites, Flipped(Decoupled(new VectorWrite(dLen))))
++    val ll_pending = Output(Vec(nBanks, Valid(UInt(log2Ceil(egsTotal).W))))
+   })
+ 
+   val vrf = Seq.fill(nBanks) { Module(new RegisterFileBank(reads.size, maskReads.size, egsTotal/nBanks, if (egsPerVReg < nBanks) 1 else egsPerVReg / nBanks)) }
+@@ -152,6 +158,8 @@ class RegisterFile(reads: Seq[Int], maskReads: Seq[Int], pipeWrites: Int, llWrit
+   io.ll_writes.foreach(_.ready := false.B)
+ 
+   vrf.zipWithIndex.foreach { case (rf, i) =>
++    io.ll_pending(i).valid := rf.io.ll_pending.valid
++    io.ll_pending(i).bits := (rf.io.ll_pending.bits << vrfBankBits) | i.U
+     val bank_match = io.pipe_writes.map { w => (w.bits.bankId === i.U) && w.valid }
+     val bank_write_data = Mux1H(bank_match, io.pipe_writes.map(_.bits.data))
+     val bank_write_mask = Mux1H(bank_match, io.pipe_writes.map(_.bits.mask))
+diff --git a/src/main/scala/common/Parameters.scala b/src/main/scala/common/Parameters.scala
+index 19cbe30b4c0d1fd8704cfedfff75ba1632364186..4dd41cc78b84600d83f58b5fa26026b9683ae458 100644
+--- a/src/main/scala/common/Parameters.scala
++++ b/src/main/scala/common/Parameters.scala
+@@ -311,11 +311,15 @@ case class VectorParams(
+   vrfBanking: Int = 2,
+   vrfHiccupBuffer: Boolean = true,
+ 
++  // Project-specific VFPID custom execution unit.  Baseline Saturn is RVV-only.
++  enableVFPID: Boolean = false,
++
+   issStructure: VectorIssueStructure = VectorIssueStructure.Unified,
+ 
+   tlBuffer: BufferParams = BufferParams.default,
+ ) {
+-  def supported_ex_insns = issStructure.generate(this).map(_.insns).flatten ++ VFPID64B.restrictSEW(3) ++ VFPID32B.restrictSEW(2) // @@@@ Custom
++  def supported_ex_insns = issStructure.generate(this).map(_.insns).flatten ++
++    (if (enableVFPID) VFPID64B.restrictSEW(3) ++ VFPID32B.restrictSEW(2) else Seq.empty)
+ }
+ 
+ case object VectorParamsKey extends Field[VectorParams]
+@@ -333,11 +337,12 @@ trait HasVectorParams extends HasVectorConsts { this: HasCoreParameters =>
+   def vrfBankBits = log2Ceil(vParams.vrfBanking)
+   def lsiqIdBits = log2Ceil(vParams.vliqEntries.max(vParams.vsiqEntries))
+   val debugIdSz = 16
+-  val nRelease = vParams.issStructure match { // @@@@ Custom: +1 for custom sequencer release port
+-    case VectorIssueStructure.Unified => 4
+-    case VectorIssueStructure.Shared | VectorIssueStructure.Split => 5
+-    case VectorIssueStructure.MultiFMA | VectorIssueStructure.MultiMAC => 6
++  private val baseNRelease = vParams.issStructure match {
++    case VectorIssueStructure.Unified => 3
++    case VectorIssueStructure.Shared | VectorIssueStructure.Split => 4
++    case VectorIssueStructure.MultiFMA | VectorIssueStructure.MultiMAC => 5
+   }
++  val nRelease = baseNRelease + (if (vParams.enableVFPID) 1 else 0)
+ 
+   def getEgId(vreg: UInt, eidx: UInt, eew: UInt, bitwise: Bool): UInt = {
+     val base = vreg << log2Ceil(egsPerVReg)
+diff --git a/src/main/scala/exu/CustomExecutionUnit.scala b/src/main/scala/exu/CustomExecutionUnit.scala
+index 4e63b916e0ec2f1bea2523190edff779590767fd..620290424374f917d46747fdbfe1e872d8cd9319 100644
+--- a/src/main/scala/exu/CustomExecutionUnit.scala
++++ b/src/main/scala/exu/CustomExecutionUnit.scala
+@@ -4,449 +4,219 @@ import chisel3._
+ import chisel3.util._
+ import org.chipsalliance.cde.config._
+ import freechips.rocketchip.tile._
+-import freechips.rocketchip.util._
+ import saturn.common._
+ import saturn.backend._
+ import hardfloat._
+ import saturn.common.FloatCasts._
+-import saturn.common.FloatCasts.{FP64U => FP64, FP32U => FP32}
+-
+-/*object FP64 {
+-    val F = FType.D
+-    def IEEE2REC(x: UInt) = F.recode(x) // ieee -> recode
+-    def REC2IEEE(x: UInt) = F.ieee(x) // recode -> ieee
+-    def one_recoded: UInt = F.recode("h3FF0000000000000".U(64.W)) // recoded 1
+-}
+-
+-object FP32 {
+-    val F = FType.S
+-    def IEEE2REC(x: UInt) = F.recode(x) // ieee -> recode
+-    def REC2IEEE(x: UInt) = F.ieee(x) // recode -> ieee
+-    def one_recoded: UInt = F.recode("h3F800000".U(32.W)) // recoded 1
++import saturn.common.FloatCasts.{FP64U => FP64}
++
++/** Dedicated FP64 add/multiply, each with input, raw-result and rounding
++  * registers. Every pipe accepts an independent operation every cycle.
++  */
++class PIDArithmeticPipe(multiply: Boolean, subtract: Boolean = false) extends Module {
++  val io = IO(new Bundle {
++    val valid = Input(Bool())
++    val a = Input(UInt(65.W))
++    val b = Input(UInt(65.W))
++    val out = Output(UInt(65.W))
++  })
++  val operands = Pipe(io.valid, Cat(io.a, io.b), 1)
++  val a = rawFloatFromRecFN(11, 53, operands.bits(129, 65))
++  val b = rawFloatFromRecFN(11, 53, operands.bits(64, 0))
++  val raw = Wire(new RawFloat(11, 55))
++  val invalid = Wire(Bool())
++  if (multiply) {
++    val mul = Module(new MulRawFN(11, 53))
++    mul.io.a := a
++    mul.io.b := b
++    raw := mul.io.rawOut
++    // The old RecMul computed fma(a,b,+0). Under RNE, an exact -0 product
++    // plus +0 is +0. Preserve that without a full fused multiply-add datapath;
++    // negative nonzero products that underflow must still round to -0.
++    raw.sign := mul.io.rawOut.sign && !mul.io.rawOut.isZero
++    invalid := mul.io.invalidExc
++  } else {
++    val add = Module(new AddRawFN(11, 53))
++    add.io.a := a
++    add.io.b := b
++    add.io.subOp := subtract.B
++    add.io.roundingMode := 0.U
++    raw := add.io.rawOut
++    invalid := add.io.invalidExc
++  }
++  val rawPipe = Pipe(operands.valid, raw, 1)
++  val invalidPipe = Pipe(operands.valid, invalid, 1)
++  val round = Module(new RoundRawFNToRecFN(11, 53, 0))
++  round.io.in := rawPipe.bits
++  round.io.invalidExc := invalidPipe.bits
++  round.io.infiniteExc := false.B
++  round.io.roundingMode := 0.U
++  round.io.detectTininess := consts.tininess_afterRounding
++  io.out := Pipe(rawPipe.valid, round.io.out, 1).bits
+ }
+ 
+-// FP32에 대해서 FP
+-class RecCast(eIn: Int, sIn: Int, eOut: Int, sOut: Int) extends Module {
+-    val io = IO(new Bundle{
+-        val in = Input(UInt((1 + eIn + sIn).W))
+-        val out = Output(UInt((1 + eOut + sOut).W))
+-    })
+-    val c = Module(new RecFNToRecFN(eIn, sIn, eOut, sOut))
+-    c.io.in := io.in
+-    c.io.roundingMode := 0.U
+-    c.io.detectTininess := hardfloat.consts.tininess_afterRounding
+-    io.out := c.io.out
+-}*/
+-
+-
+-
+-
+-// a*b+c
+-// op=1이면 a*b-c, op=0이면 a*b+c
+-class RecAdd(latency: Int = 1)(implicit p: Parameters) extends Module {
+-    val io = IO(new Bundle{
+-        val valid = Input(Bool())
+-        val a_recoded = Input(UInt(65.W))
+-        val b_recoded = Input(UInt(65.W))
+-        val is_sub = Input(Bool())
+-        val out = Output(UInt(65.W))
+-    })
+-    val fma = Module(new MulAddRecFNPipe(latency, FP64.F.exp, FP64.F.sig))
+-    fma.io.validin := io.valid
+-    fma.io.op := Mux(io.is_sub, "b01".U, "b00".U) // 0: add, 1: sub
+-    fma.io.roundingMode := 0.U
+-    fma.io.detectTininess := hardfloat.consts.tininess_afterRounding
+-    fma.io.a := io.a_recoded
+-    fma.io.b := FP64.one_recoded
+-    fma.io.c := io.b_recoded // b_recoded가 c로 들어감
+-    io.out := fma.io.out // ieee로 안하는 이유가 바로 다음 연산에서 recoded 형태로 쓰기 위해서
++/** Only fields still needed by later stages are carried forward. */
++class PIDStage(val fields: Seq[String], egBits: Int) extends Bundle {
++  val eg = UInt(egBits.W)
++  val isF32 = Bool()
++  val values = Vec(fields.size, UInt(65.W))
++  def apply(name: String): UInt = {
++    require(fields.contains(name), s"Missing PID field $name")
++    values(fields.indexOf(name))
++  }
+ }
+ 
+-class RecMul(latency: Int = 1)(implicit p: Parameters) extends Module {
+-    val io = IO(new Bundle{
+-        val valid = Input(Bool())
+-        val a_recoded = Input(UInt(65.W))
+-        val b_recoded = Input(UInt(65.W))
+-        val is_sub = Input(Bool())
+-        val out = Output(UInt(65.W))
+-    })
+-    val fma = Module(new MulAddRecFNPipe(latency, FP64.F.exp, FP64.F.sig))
+-    fma.io.validin := io.valid
+-    fma.io.op := "b00".U
+-    fma.io.roundingMode := 0.U
+-    fma.io.detectTininess := hardfloat.consts.tininess_afterRounding
+-    fma.io.a := io.a_recoded
+-    fma.io.b := io.b_recoded
+-    fma.io.c := 0.U
+-    io.out := fma.io.out
++class PIDWriteback(egBits: Int) extends Bundle {
++  val eg = UInt(egBits.W)
++  val isF32 = Bool()
++  val data = UInt(192.W)
+ }
+ 
+-class CustomExecuteMicroOpWithData(implicit p: Parameters) extends CoreBundle()(p) with HasVectorParams {
+-    val data = UInt(dLen.W)
+-    val eg = UInt(log2Ceil(egsTotal).W)
+-    val eidx = UInt(log2Ceil(maxVLMax).W)
+-    val tail = Bool()
+-    val vat = UInt(vParams.vatSz.W)
+-    val dt = UInt(64.W)
+-    val dt_inv = UInt(64.W)
+-    val s1_error = UInt(65.W)
++/** Fully overlapped P/I/D pipeline. FP64 accepts one axis per two VRF reads;
++  * subsequent axes do not wait for previous arithmetic or writeback to finish.
++  * Credits reserve output space before launching the fixed-latency pipeline,
++  * so a blocked VRF never requires a global arithmetic-pipeline stall signal.
++  */
++class CustomExecutionUnit(implicit p: Parameters) extends CoreModule()(p) with HasVectorParams {
++  require(dLen == 256, "VFPID's AoS layout requires DLEN=256")
++  require(egsPerVReg % 2 == 0, "VFPID64 pairs even/odd element groups")
++  private val egBits = log2Ceil(egsTotal)
++  private val credits = 16
++  val io = IO(new Bundle {
++    val iss = Flipped(Decoupled(new CustomExecuteMicroOp))
++    val rvs2_data = Input(UInt(dLen.W))
++    val write = Decoupled(new VectorWrite(dLen))
++    val pendingEg = Output(UInt(egBits.W))
++    val writePending = Input(Bool())
++    val hazards = Output(UInt(egsTotal.W))
++    val busy = Output(Bool())
++  })
++
++  val firstValid = RegInit(false.B)
++  val firstData = Reg(UInt(dLen.W))
++  val firstMeta = Reg(new CustomExecuteMicroOp)
++  val outstanding = RegInit(0.U(log2Ceil(credits + 1).W))
++  val hazards = RegInit(0.U(egsTotal.W))
++  val retiring = RegInit(false.B)
++  val retiringEg = Reg(UInt(egBits.W))
++  val retire = retiring && !io.writePending
++  val available = outstanding < credits.U || retire
++  val odd = io.iss.bits.eg(0)
++  // Keep the established FP32 odd-token no-op behavior.
++  val skip = io.iss.bits.isF32 && odd
++  io.iss.ready := Mux(skip, true.B,
++    Mux(odd, firstValid && available, !firstValid && (!io.iss.bits.isF32 || available)))
++  val accept = io.iss.fire && !skip
++  val complete = accept && (io.iss.bits.isF32 || odd)
++  when (accept && !odd && !io.iss.bits.isF32) {
++    firstValid := true.B
++    firstData := io.rvs2_data
++    firstMeta := io.iss.bits
++  }
++  when (accept && odd) {
++    assert(io.iss.bits.eg === firstMeta.eg + 1.U && io.iss.bits.vat === firstMeta.vat,
++      "VFPID64 halves must belong to the same axis and instruction")
++    firstValid := false.B
++  }
++
++  val rawInput = Wire(new Bundle {
++    val first = UInt(256.W)
++    val second = UInt(256.W)
++    val eg = UInt(egBits.W)
+     val isF32 = Bool()
+-}
+-
+-class CustomExecuteMicroOpWithData2(implicit p: Parameters) extends CoreBundle()(p) with HasVectorParams {
+-    val data2 = UInt(dLen.W)
+-    val data = UInt(dLen.W)
+-    val eg = UInt(log2Ceil(egsTotal).W)
+-    val eidx = UInt(log2Ceil(maxVLMax).W)
+-    val tail = Bool()
+-    val vat = UInt(vParams.vatSz.W)
+     val dt = UInt(64.W)
+-    val dt_inv = UInt(64.W)
+-    val s1_error = UInt(65.W)
+-    val isF32 = Bool()
++    val inverse = UInt(64.W)
++  })
++  rawInput.first := Mux(io.iss.bits.isF32, io.rvs2_data, firstData)
++  rawInput.second := io.rvs2_data
++  rawInput.eg := io.iss.bits.eg
++  rawInput.isF32 := io.iss.bits.isF32
++  rawInput.dt := Mux(io.iss.bits.isF32, io.iss.bits.dt, firstMeta.dt)
++  rawInput.inverse := Mux(io.iss.bits.isF32, io.iss.bits.dt_inv, firstMeta.dt_inv)
++  val captured = Pipe(complete, rawInput, 1)
++
++  val decoded = Wire(new PIDStage(Seq("sp", "cp", "kp", "ki", "kd", "oldI", "oldError", "dt", "inverse"), egBits))
++  decoded.eg := captured.bits.eg
++  decoded.isF32 := captured.bits.isF32
++  Seq("sp", "cp", "kp", "ki", "kd", "oldI", "oldError").zipWithIndex.foreach { case (name, i) =>
++    val f64 = if (i < 4) laneRec(captured.bits.first, i) else laneRec(captured.bits.second, i - 4)
++    decoded(name) := Mux(captured.bits.isF32, laneF32_to_recD(captured.bits.first, i), f64)
++  }
++  decoded("dt") := FP64.IEEE2REC(captured.bits.dt)
++  decoded("inverse") := FP64.IEEE2REC(captured.bits.inverse)
++  val input = Pipe(captured.valid, decoded, 1)
++
++  def arithmetic(s: ValidIO[PIDStage], a: String, b: String, mul: Boolean = false, sub: Boolean = false): UInt = {
++    val op = Module(new PIDArithmeticPipe(mul, sub))
++    op.io.valid := s.valid
++    op.io.a := s.bits(a)
++    op.io.b := s.bits(b)
++    op.io.out
++  }
++  def stage(s: ValidIO[PIDStage], fields: Seq[String], results: (String, UInt)*): ValidIO[PIDStage] = {
++    val delayed = Pipe(s.valid, s.bits, 3)
++    val next = Wire(Valid(new PIDStage(fields, egBits)))
++    next.valid := delayed.valid
++    next.bits.eg := delayed.bits.eg
++    next.bits.isF32 := delayed.bits.isF32
++    val replacements = results.toMap
++    fields.foreach { name => next.bits(name) := replacements.getOrElse(name, delayed.bits(name)) }
++    next
++  }
++
++  val error = stage(input, Seq("kp", "ki", "kd", "oldI", "oldError", "dt", "inverse", "error"),
++    "error" -> arithmetic(input, "sp", "cp", sub = true))
++  // Three independent branches, with a new motor able to enter every cycle.
++  val branches = stage(error, Seq("ki", "kd", "oldI", "inverse", "error", "p", "i", "d"),
++    "p" -> arithmetic(error, "kp", "error", mul = true),
++    "i" -> arithmetic(error, "error", "dt", mul = true),
++    "d" -> arithmetic(error, "error", "oldError", sub = true))
++  val accumulated = stage(branches, Seq("ki", "kd", "error", "p", "integral", "d"),
++    "integral" -> arithmetic(branches, "i", "oldI"),
++    "d" -> arithmetic(branches, "d", "inverse", mul = true))
++  val weighted = stage(accumulated, Seq("error", "integral", "p", "i", "d"),
++    "i" -> arithmetic(accumulated, "integral", "ki", mul = true),
++    "d" -> arithmetic(accumulated, "d", "kd", mul = true))
++  val partial = stage(weighted, Seq("error", "integral", "sum", "d"),
++    "sum" -> arithmetic(weighted, "p", "i"))
++  val finished = stage(partial, Seq("error", "integral", "result"),
++    "result" -> arithmetic(partial, "sum", "d"))
++
++  val packed = Wire(new PIDWriteback(egBits))
++  packed.eg := finished.bits.eg
++  packed.isF32 := finished.bits.isF32
++  packed.data := Mux(finished.bits.isF32,
++    Cat(recD_to_IEEE32(finished.bits("result")), recD_to_IEEE32(finished.bits("error")),
++      recD_to_IEEE32(finished.bits("integral")), 0.U(96.W)),
++    Cat(FP64.REC2IEEE(finished.bits("result")), FP64.REC2IEEE(finished.bits("error")),
++      FP64.REC2IEEE(finished.bits("integral"))))
++  val packedPipe = Pipe(finished.valid, packed, 1)
++  val results = Module(new Queue(new PIDWriteback(egBits), credits))
++  results.io.enq.valid := packedPipe.valid
++  results.io.enq.bits := packedPipe.bits
++  when (packedPipe.valid) { assert(results.io.enq.ready, "VFPID output credit overflow") }
++  io.write.valid := results.io.deq.valid && (!retiring || retire)
++  results.io.deq.ready := io.write.ready && (!retiring || retire)
++  io.write.bits.eg := results.io.deq.bits.eg
++  io.write.bits.data := Cat(results.io.deq.bits.data, 0.U(64.W))
++  io.write.bits.mask := Mux(results.io.deq.bits.isF32,
++    "hffffffffffffffffffffffff0000000000000000000000000000000000000000".U(256.W),
++    "hffffffffffffffffffffffffffffffffffffffffffffffff0000000000000000".U(256.W))
++  when (retire) { retiring := false.B }
++  when (io.write.fire) {
++    retiring := true.B
++    retiringEg := io.write.bits.eg
++  }
++  io.pendingEg := retiringEg
++
++  // Track destinations once, rather than broadcasting every pipeline stage's
++  // EG comparator. Keep each bit until an accepted bank-buffered write drains.
++  val setMask = Mux(complete, UIntToOH(io.iss.bits.eg, egsTotal), 0.U)
++  val clearMask = Mux(retire, UIntToOH(retiringEg, egsTotal), 0.U)
++  hazards := (hazards & ~clearMask) | setMask
++  when (complete) { assert(!(hazards & setMask).orR, "VFPID destination still pending") }
++  when (complete =/= retire) { outstanding := Mux(complete, outstanding + 1.U, outstanding - 1.U) }
++  when (retire) { assert(outstanding =/= 0.U) }
++  io.hazards := hazards
++  io.busy := firstValid || outstanding =/= 0.U
+ }
+-
+-class CustomExecuteMicroOpWithData3(implicit p: Parameters) extends CoreBundle()(p) with HasVectorParams {
+-    val base = new CustomExecuteMicroOpWithData2
+-    val s3_P = UInt(65.W)
+-    val s3_I = UInt(65.W)
+-    val s3_D = UInt(65.W)
+-    val isF32 = Bool()
+-}
+-
+-class CustomExecuteMicroOpWithData4(implicit p: Parameters) extends CoreBundle()(p) with HasVectorParams {
+-    val eg = UInt(log2Ceil(egsTotal).W)
+-    val vat = UInt(vParams.vatSz.W)
+-    val prev_error = UInt(65.W)
+-    val prev_I = UInt(65.W)
+-    val P = UInt(65.W)
+-    val I = UInt(65.W)
+-    val D = UInt(65.W)
+-    val isF32 = Bool()
+-}
+-
+-class CustomExecuteMicroOpWithData5(implicit p: Parameters) extends CoreBundle()(p) with HasVectorParams {
+-    val eg = UInt(log2Ceil(egsTotal).W)
+-    val vat = UInt(vParams.vatSz.W)
+-    val prev_error = UInt(65.W)
+-    val prev_I = UInt(65.W)
+-    val out = UInt(65.W)
+-    val isF32 = Bool()
+-}
+-
+-class CustomExecuteMicroOpWithData6(implicit p: Parameters) extends CoreBundle()(p) with HasVectorParams {
+-    val eg = UInt(log2Ceil(egsTotal).W)
+-    val vat = UInt(vParams.vatSz.W)
+-    val prev_error = UInt(65.W)
+-    val prev_I = UInt(65.W)
+-    val out = UInt(65.W)
+-    val isF32 = Bool()
+-}
+-
+-
+-// @@@@ pipeDepth는 hazard 슬롯 개수. S0 pre-stage 추가로 파이프가 1단 깊어짐.
+-//      슬롯 매핑: 0=issue(s0q.enq, 콤비), 1=s0q.deq, 2=s1q.deq, 3..8=s2q..s7q.deq(8=write 사이클).
+-//      따라서 슬롯 9개(0..8). slot0만 콤비(issue)→Backend가 older_writes에서 drop(1).
+-class CustomExecutionUnit(pipeDepth: Int = 9)(implicit p: Parameters) extends CoreModule()(p) with HasVectorParams {
+-    val io = IO(new Bundle{
+-        // seq->exu
+-        val iss = Flipped(Decoupled(new CustomExecuteMicroOp))
+-        // vrf->exu
+-        val rvs2_data = Input(UInt(dLen.W))
+-        // exu->vrf
+-        val pipe_write = Output(Valid(new VectorWrite(dLen)))
+-        
+-        val pipe_hazards = Output(Vec(pipeDepth, Valid(new PipeHazard(pipeDepth))))
+-        val busy = Output(Bool())
+-    })
+-    // helper
+-/*    def laneIEEE(x: UInt, i: Int) = x(64 * (i+1) - 1, 64 * i)
+-    def laneRec(x: UInt, i: Int) = FP64.IEEE2REC(laneIEEE(x, i))
+-    def laneIEEE32(x: UInt, i: Int) = x(32 * (i+1) - 1, 32 * i)
+-    def laneF32_to_recD(x: UInt, i: Int): UInt = {
+-      val recS = FP32.IEEE2REC(laneIEEE32(x, i))
+-      val cast = Module(new RecCast(FP32.F.exp,FP32.F.sig,FP64.F.exp,FP64.F.sig))
+-      cast.io.in := recS
+-      cast.io.out
+-    }
+-    def recD_to_IEEE32(x: UInt): UInt = {
+-      val cast = Module(new RecCast(FP64.F.exp,FP64.F.sig,FP32.F.exp,FP32.F.sig))
+-      cast.io.in := x
+-      FP32.REC2IEEE(cast.io.out)
+-    }
+-*/
+-    
+-    // 파이프라인 진행 스테이지 추적 (inflight 개수)
+-    val inFlight = RegInit(0.U(log2Ceil(pipeDepth + 1).W))
+-    // 결과 valid 시프트 (고정 지연 pipeDepth)
+-    val vPipe = RegInit(VecInit(Seq.fill(pipeDepth)(false.B)))
+-    // data
+-    val dataPipe = Reg(Vec(pipeDepth, UInt(dLen.W)))
+-    // 입력 수락 조건: 파이프라인에 빈 슬롯 있으면 ok
+-    //io.iss.ready := inFlight < pipeDepth.U
+-
+-    // Hazard helper
+-    private def setHazard(slot: Int, v: Bool, eg: UInt, vat: UInt): Unit = {
+-        io.pipe_hazards(slot).valid := v
+-        io.pipe_hazards(slot).bits.eg := eg
+-        // @@@@ 1.13.0 PipeHazard has `latency`(default 0) instead of `vat`; vat unused for custom write port
+-    }
+-    // default
+-    for (i <-0 until pipeDepth){
+-        io.pipe_hazards(i).valid := false.B
+-        io.pipe_hazards(i).bits := 0.U.asTypeOf(io.pipe_hazards(i).bits)
+-    }
+-
+-
+-    // S0
+-    when(io.iss.fire){
+-        vPipe(0) := true.B // 새 valid 입력
+-        dataPipe(0) := io.rvs2_data // 새 데이터 입력
+-        inFlight := inFlight + 1.U
+-    }.otherwise {
+-        vPipe(0) := false.B
+-    }
+-    for (i <- 1 until pipeDepth) {
+-        vPipe(i) := vPipe(i-1)  // valid 시프트가 없음
+-        dataPipe(i) := dataPipe(i-1)  // 데이터 시프트
+-    }
+-
+-    val isEgEven = io.iss.bits.eg(0) === 0.U // eg가 짝수인지 여부
+-    
+-    /*input_data.data := io.rvs2_data // rvs2 값이 iss와 같이 오기를 바라야함
+-    input_data.eg := io.iss.bits.eg
+-    input_data.eidx := io.iss.bits.eidx
+-    input_data.tail := io.iss.bits.tail
+-    input_data.vat := io.iss.bits.vat
+-    input_data.dt := io.iss.bits.dt
+-    input_data.dt_inv := io.iss.bits.dt_inv
+-    // 중간 result
+-    input_data.s1_error := 0.U*/
+-
+-    // stage를 queue로 작성해서 실험
+-    val s1q = Module(new Queue(new CustomExecuteMicroOpWithData, 1))
+-    val s2q = Module(new Queue(new CustomExecuteMicroOpWithData2, 1))
+-    val s3q = Module(new Queue(new CustomExecuteMicroOpWithData3, 1))
+-    val s4q = Module(new Queue(new CustomExecuteMicroOpWithData3, 1))
+-    val s5q = Module(new Queue(new CustomExecuteMicroOpWithData4, 1))
+-    val s6q = Module(new Queue(new CustomExecuteMicroOpWithData5, 1))
+-    val s7q = Module(new Queue(new CustomExecuteMicroOpWithData6, 1))
+-    val s0q = Module(new Queue(new CustomExecuteMicroOpWithData, 1)) // @@@@ S0 pre-stage: even-eg를 hold하며 curr_error(1) 계산
+-    //val output_stage = Module(new Queue(new CustomExecuteMicroOpWithData, 1))
+-
+-    // @@@@ S0: even-eg를 s0q에 hold하고 curr_error를 latency 1로 계산한다.
+-    //      v4-drop 방지 불변식 유지: error는 (조합 포워딩이 아니라) 결국 s1q에 실려 페어링까지 held.
+-    //      chipyard1 대비 차이: curr_error 입력을 transient io.rvs2_data가 아니라 s0q.deq(held)에서 읽고,
+-    //      errReady로 latency-1 결과가 준비된 뒤에만 s1q로 옮긴다 → 토큰 gap/백프레셔에도 만료 없음.
+-    s0q.io.enq.valid := io.iss.valid && isEgEven
+-    s0q.io.enq.bits.data := io.rvs2_data
+-    s0q.io.enq.bits.eg := io.iss.bits.eg
+-    s0q.io.enq.bits.eidx := io.iss.bits.eidx
+-    s0q.io.enq.bits.tail := io.iss.bits.tail
+-    s0q.io.enq.bits.vat := io.iss.bits.vat
+-    s0q.io.enq.bits.dt := io.iss.bits.dt
+-    s0q.io.enq.bits.dt_inv := io.iss.bits.dt_inv
+-    s0q.io.enq.bits.isF32 := io.iss.bits.isF32
+-    s0q.io.enq.bits.s1_error := 0.U
+-
+-    // S0 계산: curr_error latency 1, s0q에 held된 even 데이터에서 계산
+-    val curr_error = Module(new RecAdd(1))
+-    curr_error.io.valid := s0q.io.deq.valid
+-    curr_error.io.a_recoded := Mux(s0q.io.deq.bits.isF32, laneF32_to_recD(s0q.io.deq.bits.data, 0), laneRec(s0q.io.deq.bits.data, 0))
+-    curr_error.io.b_recoded := Mux(s0q.io.deq.bits.isF32, laneF32_to_recD(s0q.io.deq.bits.data, 1), laneRec(s0q.io.deq.bits.data, 1))
+-    curr_error.io.is_sub := true.B
+-
+-    // @@@@ errReady: even이 s0q.deq에 ≥1사이클 머물면 curr_error(1) 결과가 준비됨(s1q hold가 latency 흡수)
+-    val errReady = RegInit(false.B)
+-    when (s0q.io.deq.fire)       { errReady := false.B }
+-    .elsewhen (s0q.io.deq.valid) { errReady := true.B  }
+-
+-    // S1: error 준비되면 {even data + registered error}를 s1q로 옮긴다(이후 hold/페어링은 기존과 동일)
+-    s1q.io.enq.valid := s0q.io.deq.valid && errReady
+-    s1q.io.enq.bits := s0q.io.deq.bits
+-    s1q.io.enq.bits.s1_error := curr_error.io.out // @@@@ registered error를 s1q에 hold
+-    s0q.io.deq.ready := s1q.io.enq.ready && errReady
+-    // @@@@ odd eg가 실제로 s2q에 enq될 때만 even 데이터를 빼낸다(페어링과 결합).
+-    //      구: `:= s2q.io.enq.ready` 는 odd eg가 늦으면 even 데이터를 허공으로 흘려보내 드롭을 유발.
+-    s1q.io.deq.ready := s2q.io.enq.ready && s2q.io.enq.valid
+-
+-    
+-    // S2
+-    // @@@@ F64: even이 s1q.deq에 도착(held)했을 때만 odd와 페어링. s0 추가로 even이 늦게 오므로 필수.
+-    s2q.io.enq.valid := Mux(s1q.io.deq.bits.isF32, s1q.io.deq.valid, (io.iss.valid && !isEgEven && s1q.io.deq.valid)) // iss가 valid하고 eg가 홀수이며 even이 s1q에 있을 때만 enq
+-    s2q.io.enq.bits.data2 := Mux(s1q.io.deq.bits.isF32, s1q.io.deq.bits.data, io.rvs2_data)
+-    s2q.io.enq.bits.data := s1q.io.deq.bits.data
+-    s2q.io.enq.bits.eg := Mux(s1q.io.deq.bits.isF32, s1q.io.deq.bits.eg, io.iss.bits.eg)
+-    s2q.io.enq.bits.eidx := Mux(s1q.io.deq.bits.isF32, s1q.io.deq.bits.eidx, io.iss.bits.eidx)
+-    s2q.io.enq.bits.tail := Mux(s1q.io.deq.bits.isF32, s1q.io.deq.bits.tail, io.iss.bits.tail)
+-    s2q.io.enq.bits.vat := Mux(s1q.io.deq.bits.isF32, s1q.io.deq.bits.vat, io.iss.bits.vat)
+-    s2q.io.enq.bits.dt := s1q.io.deq.bits.dt
+-    s2q.io.enq.bits.dt_inv := s1q.io.deq.bits.dt_inv
+-    s2q.io.enq.bits.s1_error := s1q.io.deq.bits.s1_error // @@@@ 저장된 even-eg error 사용
+-    s2q.io.enq.bits.isF32 := s1q.io.deq.bits.isF32
+-    s2q.io.deq.ready := s3q.io.enq.ready
+-    
+-    // @@@@ even: s0q 준비. odd(F64): even이 s1q에 있고 s2q 준비됐을 때만 수락(미리 fire→드롭 방지). F32 odd: 그대로.
+-    io.iss.ready := Mux(isEgEven, s0q.io.enq.ready, Mux(io.iss.bits.isF32, true.B, s2q.io.enq.ready && s1q.io.deq.valid)) // eg가 짝수일 때 s0 큐, 홀수일 때 s2 큐+even hold 확인
+-
+-    // S2 계산
+-    val Kp_times_error = Module(new RecMul(1))
+-    Kp_times_error.io.valid := s2q.io.enq.valid
+-    Kp_times_error.io.a_recoded := Mux(s1q.io.deq.bits.isF32, laneF32_to_recD(s1q.io.deq.bits.data,2), laneRec(s1q.io.deq.bits.data,2)) // Kp
+-    Kp_times_error.io.b_recoded := s1q.io.deq.bits.s1_error // @@@@ 저장된 even-eg error
+-    Kp_times_error.io.is_sub := false.B
+-
+-    val error_times_dt = Module(new RecMul(1))
+-    error_times_dt.io.valid := s2q.io.enq.valid
+-    error_times_dt.io.a_recoded := s1q.io.deq.bits.s1_error // @@@@ 저장된 even-eg error
+-    error_times_dt.io.b_recoded := FP64.IEEE2REC(s1q.io.deq.bits.dt) // dt
+-    error_times_dt.io.is_sub := false.B
+-
+-    val error_minus_preverr = Module(new RecAdd(1))
+-    error_minus_preverr.io.valid := s2q.io.enq.valid
+-    error_minus_preverr.io.a_recoded := s1q.io.deq.bits.s1_error // @@@@ 저장된 even-eg error
+-    error_minus_preverr.io.b_recoded := Mux(s1q.io.deq.bits.isF32, laneF32_to_recD(s2q.io.enq.bits.data2,6), laneRec(io.rvs2_data,2)) // preverr (F32: lane 6)
+-    error_minus_preverr.io.is_sub := true.B
+-
+-    // S3
+-    s3q.io.enq.valid := s2q.io.deq.valid
+-    s3q.io.enq.bits.base := s2q.io.deq.bits
+-    s3q.io.enq.bits.s3_P := Kp_times_error.io.out
+-    s3q.io.enq.bits.s3_I := error_times_dt.io.out
+-    s3q.io.enq.bits.s3_D := error_minus_preverr.io.out
+-    s3q.io.enq.bits.isF32 := s2q.io.deq.bits.isF32
+-    s3q.io.deq.ready := s4q.io.enq.ready
+-
+-    //s3 계산
+-    val I_plus_prevI = Module(new RecAdd(1))
+-    I_plus_prevI.io.valid := s3q.io.enq.valid
+-    I_plus_prevI.io.a_recoded := error_times_dt.io.out
+-    I_plus_prevI.io.b_recoded := Mux(s2q.io.deq.bits.isF32, laneF32_to_recD(s2q.io.deq.bits.data2,5), laneRec(s2q.io.deq.bits.data2,1)) // prevI (F32: lane 5)
+-    I_plus_prevI.io.is_sub := false.B
+-
+-    val D_div_dt = Module(new RecMul(1))
+-    D_div_dt.io.valid := s3q.io.enq.valid
+-    D_div_dt.io.a_recoded := error_minus_preverr.io.out
+-    D_div_dt.io.b_recoded := FP64.IEEE2REC(s2q.io.deq.bits.dt_inv) // dt_inv
+-    D_div_dt.io.is_sub := false.B
+-
+-    // S4
+-    s4q.io.enq.valid := s3q.io.deq.valid
+-    s4q.io.enq.bits.base := s3q.io.deq.bits.base
+-    s4q.io.enq.bits.s3_P := s3q.io.deq.bits.s3_P
+-    s4q.io.enq.bits.s3_I := I_plus_prevI.io.out
+-    s4q.io.enq.bits.s3_D := D_div_dt.io.out
+-    s4q.io.enq.bits.isF32 := s3q.io.deq.bits.isF32
+-    s4q.io.deq.ready := s5q.io.enq.ready
+-
+-    // S4 계산
+-    val I_times_Ki = Module(new RecMul(1))
+-    I_times_Ki.io.valid := s4q.io.enq.valid
+-    I_times_Ki.io.a_recoded := I_plus_prevI.io.out
+-    I_times_Ki.io.b_recoded := Mux(s3q.io.deq.bits.isF32, laneF32_to_recD(s2q.io.deq.bits.data,3), laneRec(s2q.io.deq.bits.data,3)) // Ki
+-    I_times_Ki.io.is_sub := false.B
+-
+-    val D_times_Kd = Module(new RecMul(1))
+-    D_times_Kd.io.valid := s4q.io.enq.valid
+-    D_times_Kd.io.a_recoded := D_div_dt.io.out
+-    D_times_Kd.io.b_recoded := Mux(s3q.io.deq.bits.isF32, laneF32_to_recD(s2q.io.deq.bits.data2,4), laneRec(s2q.io.deq.bits.data2,0)) // Kd (F32: lane 4)
+-    D_times_Kd.io.is_sub := false.B
+-
+-    // S5
+-    s5q.io.enq.valid := s4q.io.deq.valid
+-    s5q.io.enq.bits.eg := s4q.io.deq.bits.base.eg
+-    s5q.io.enq.bits.vat := s4q.io.deq.bits.base.vat
+-    s5q.io.enq.bits.prev_error := s4q.io.deq.bits.base.s1_error
+-    s5q.io.enq.bits.prev_I := s4q.io.deq.bits.s3_I
+-    s5q.io.enq.bits.P := s4q.io.deq.bits.s3_P
+-    s5q.io.enq.bits.I := I_times_Ki.io.out
+-    s5q.io.enq.bits.D := D_times_Kd.io.out
+-    s5q.io.enq.bits.isF32 := s4q.io.deq.bits.isF32
+-    s5q.io.deq.ready := s6q.io.enq.ready
+-
+-    // S5 계산
+-    val P_plus_I = Module(new RecAdd(1))
+-    P_plus_I.io.valid := s5q.io.enq.valid
+-    P_plus_I.io.a_recoded := s4q.io.deq.bits.s3_P
+-    P_plus_I.io.b_recoded := I_times_Ki.io.out
+-    P_plus_I.io.is_sub := false.B
+-
+-    // S6
+-    s6q.io.enq.valid := s5q.io.deq.valid
+-    s6q.io.enq.bits.eg := s5q.io.deq.bits.eg
+-    s6q.io.enq.bits.vat := s5q.io.deq.bits.vat
+-    s6q.io.enq.bits.prev_error := s5q.io.deq.bits.prev_error
+-    s6q.io.enq.bits.prev_I := s5q.io.deq.bits.prev_I
+-    s6q.io.enq.bits.out := P_plus_I.io.out
+-    s6q.io.enq.bits.isF32 := s5q.io.deq.bits.isF32
+-    s6q.io.deq.ready := s7q.io.enq.ready
+-
+-    // S6 계산
+-    val final_out = Module(new RecAdd(1))
+-    final_out.io.valid := s6q.io.enq.valid
+-    final_out.io.a_recoded := P_plus_I.io.out
+-    final_out.io.b_recoded := s5q.io.deq.bits.D
+-    final_out.io.is_sub := false.B
+-    // --- isF32 파이프(발사시점의 모드 플래그를 S7까지 동기화) ---
+-    /*val isF32Pipe = RegInit(VecInit(Seq.fill(pipeDepth)(false.B)))
+-    when (io.iss.fire) { isF32Pipe(0) := io.iss.bits.isF32 } .otherwise { isF32Pipe(0) := false.B }
+-    for (i <- 1 until pipeDepth) { isF32Pipe(i) := isF32Pipe(i-1) }
+-    val isF32_wb = isF32Pipe(6)  // S7(writeback) 시점의 모드
+-*/
+-
+-
+-    // S7 (REC2IEEE)
+-    s7q.io.enq.valid := s6q.io.deq.valid
+-    s7q.io.enq.bits.eg := s6q.io.deq.bits.eg
+-    s7q.io.enq.bits.vat := s6q.io.deq.bits.vat
+-    s7q.io.enq.bits.prev_I := s6q.io.deq.bits.prev_I
+-    s7q.io.enq.bits.prev_error := s6q.io.deq.bits.prev_error
+-    s7q.io.enq.bits.out := final_out.io.out
+-    s7q.io.enq.bits.isF32 := s6q.io.deq.bits.isF32
+-    s7q.io.deq.ready := true.B
+-
+-    // 64비트 IEEE (항상 생성)
+-    val prevI64   = FP64.REC2IEEE(s7q.io.deq.bits.prev_I)
+-    val prevErr64 = FP64.REC2IEEE(s7q.io.deq.bits.prev_error)
+-    val out64     = FP64.REC2IEEE(s7q.io.deq.bits.out)
+-    // 32비트 IEEE (F32 모드에서 사용)
+-    val prevI32   = recD_to_IEEE32(s7q.io.deq.bits.prev_I)
+-    val prevErr32 = recD_to_IEEE32(s7q.io.deq.bits.prev_error)
+-    val out32     = recD_to_IEEE32(s7q.io.deq.bits.out)
+-
+-    // 각 단계의 eg, vat 전달
+-    // 각 단계의 eg / vat 전달 (현재 구조 기준)
+-    setHazard(0, s0q.io.enq.fire,              io.iss.bits.eg,     io.iss.bits.vat)                 // @@@@ issue 사이클(콤비, Backend가 drop(1)로 older_writes에서 제외 → 루프 차단)
+-    setHazard(1, s0q.io.deq.valid,             s0q.io.deq.bits.eg, s0q.io.deq.bits.vat)             // @@@@ even이 s0q에 held(신규 스테이지)
+-    setHazard(2, s1q.io.deq.valid,             s1q.io.deq.bits.eg, s1q.io.deq.bits.vat)
+-    setHazard(3, s2q.io.deq.valid,             s2q.io.deq.bits.eg, s2q.io.deq.bits.vat)
+-    setHazard(4, s3q.io.deq.valid,             s3q.io.deq.bits.base.eg, s3q.io.deq.bits.base.vat)
+-    setHazard(5, s4q.io.deq.valid,             s4q.io.deq.bits.base.eg, s4q.io.deq.bits.base.vat)
+-    setHazard(6, s5q.io.deq.valid,             s5q.io.deq.bits.eg, s5q.io.deq.bits.vat)
+-    setHazard(7, s6q.io.deq.valid,             s6q.io.deq.bits.eg, s6q.io.deq.bits.vat)
+-    setHazard(8, s7q.io.deq.valid,             s7q.io.deq.bits.eg, s7q.io.deq.bits.vat)  // @@@@ write 사이클 커버
+-
+-    io.busy := s0q.io.deq.valid || s1q.io.deq.valid || s2q.io.deq.valid || s3q.io.deq.valid ||
+-                s4q.io.deq.valid || s5q.io.deq.valid || s6q.io.deq.valid || s7q.io.deq.valid
+-
+-    // Output stage
+-    /*output_stage.io.enq.valid := s1q.io.deq.valid
+-    output_stage.io.enq.bits := s1q.io.deq.bits
+-    output_stage.io.enq.bits.s1_error := curr_error.io.out
+-    output_stage.io.deq.ready := true.B*/
+-    // 64b: [out64][prevErr64][prevI64][dummy64]
+-    // 32b: 상단 96b만 사용 [out32][prevErr32][prevI32] + 32b 패딩, 나머지 160b는 무시
+-    val wbData64 = Cat(out64,     prevErr64, prevI64,  ((~0.U(64.W))))
+-    val wbData32 = Cat(out32,     prevErr32, prevI32,  0.U(160.W))
+-
+-    io.pipe_write.bits.data := Mux(s7q.io.deq.bits.isF32, wbData32, wbData64)
+-
+-
+-    io.pipe_write.bits.mask := Mux(s7q.io.deq.bits.isF32,
+-      ((~0.U(256.W)) << 160),  // F32: [255:160]만 write enable
+-      ((~0.U(256.W)) <<  64)   // F64: [255:64]만 write enable
+-    )
+-    io.pipe_write.bits.eg := s7q.io.deq.bits.eg
+-    // io.pipe_write.bits.mask := ((~0.U(256.W)) << 64) // 256비트 전체 1을 만든 뒤 하위 64비트를 0으로
+-    io.pipe_write.valid := s7q.io.deq.valid
+-}
+\ No newline at end of file
+diff --git a/src/main/scala/frontend/EarlyDecode.scala b/src/main/scala/frontend/EarlyDecode.scala
+index b6141f25d54cbcc6e6d5cb10263cb2c2cb58a7dc..7568780a9ed3300e7bf5531fe71dc6fff750684c 100644
+--- a/src/main/scala/frontend/EarlyDecode.scala
++++ b/src/main/scala/frontend/EarlyDecode.scala
+@@ -9,7 +9,7 @@ import saturn.insns.{VectorInstruction, VectorDecoder}
+ 
+ class EarlyVectorDecode(supported_ex_insns: Seq[VectorInstruction])(implicit p: Parameters) extends RocketVectorDecoder()(p) with HasVectorConsts {
+ 
+-  io.vector := false.B // @@@@ drive RocketVectorDecoder.io.vector (a898bdc-era interface)
++  io.vector := false.B
+   io.legal := false.B
+   io.fp := false.B
+   io.read_rs1 := false.B
+@@ -32,19 +32,17 @@ class EarlyVectorDecode(supported_ex_insns: Seq[VectorInstruction])(implicit p:
+   val rs1 = io.inst(19,15)
+   val rs2 = io.inst(24,20)
+ 
+-  val v_load = opcode === opcLoad
+-  val v_store = opcode === opcStore
+-  val v_arith_maybe = opcode === opcVector && funct3 =/= 7.U // @@@@ is-vector-instruction (independent of decode match)
++  val v_load = opcode === opcLoad && !width.isOneOf(1.U, 2.U, 3.U, 4.U)
++  val v_store = opcode === opcStore && !width.isOneOf(1.U, 2.U, 3.U, 4.U)
++  val v_arith_maybe = opcode === opcVector && funct3 =/= 7.U
+   val v_arith = v_arith_maybe && new VectorDecoder(funct3, funct6, rs1, rs2, supported_ex_insns, Nil).matched
+-  // @@@@ vector load/store share LOAD-FP/STORE-FP opcode with scalar fld/fsd.
+-  //   Distinguish by width: vector EEW widths are {0,5,6,7}; scalar FP widths are {1,2,3,4}.
+-  //   Without this filter, a scalar fld/fsd is misrouted to the vector unit and the core hangs.
+-  val mem_is_vec = !width.isOneOf(1.U, 2.U, 3.U, 4.U)
+-  io.vector := (v_load && mem_is_vec) || (v_store && mem_is_vec) || v_arith_maybe // @@@@
++
++  io.vector := v_load || v_store || v_arith_maybe
+ 
+   when (v_load || v_store) {
+-    io.legal := mew === 0.U && width.isOneOf(0.U, 5.U, 6.U, 7.U)
+     val unit = mop === 0.U
++    val whole = unit && ((v_load && lumop === lumopWhole) || (v_store && sumop === sumopWhole))
++    io.legal := mew === 0.U && width.isOneOf(0.U, 5.U, 6.U, 7.U) && (!io.vconfig.vtype.vill || whole)
+     when (unit) {
+       when (v_load && !lumop.isOneOf(lumopUnit, lumopWhole, lumopMask, lumopFF)) { io.legal := false.B }
+       when (v_store && !sumop.isOneOf(sumopUnit, sumopWhole, sumopMask)) { io.legal := false.B }
+@@ -53,11 +51,11 @@ class EarlyVectorDecode(supported_ex_insns: Seq[VectorInstruction])(implicit p:
+     io.read_rs1 := true.B
+     io.read_rs2 := mop === mopStrided
+   } .elsewhen (v_arith) {
+-    io.legal := true.B
++    io.legal := !io.vconfig.vtype.vill
+     io.read_rs1 := funct3.isOneOf(OPIVX, OPMVX)
+     io.read_frs1 := funct3 === OPFVF
+     io.write_rd := funct3 === OPMVV && OPMFunct6(funct6) === OPMFunct6.wrxunary0
+     io.write_frd := funct3 === OPFVV && OPFFunct6(funct6) === OPFFunct6.wrfunary0
+     io.fp := funct3 === OPFVF
+   }
+-}
++}
+\ No newline at end of file
+diff --git a/src/test/scala/backend/CustomPathSpec.scala b/src/test/scala/backend/CustomPathSpec.scala
+new file mode 100644
+index 0000000000000000000000000000000000000000..15402ccffbed43ee5d5bcb8e0dda6afa33d319c2
+--- /dev/null
++++ b/src/test/scala/backend/CustomPathSpec.scala
+@@ -0,0 +1,266 @@
++package saturn.backend
++
++import chisel3._
++import chisel3.util._
++import chiseltest._
++import chiseltest.simulator.VerilatorFlags
++import firrtl2.options.TargetDirAnnotation
++import org.scalatest.flatspec.AnyFlatSpec
++import org.chipsalliance.cde.config.Parameters
++import freechips.rocketchip.diplomacy._
++import freechips.rocketchip.tile._
++import freechips.rocketchip.tilelink._
++import saturn.common._
++import saturn.exu._
++import saturn.insns._
++
++/** Actual sequencer, execution unit, read sharing, write sharing and bank logic.
++  * The dummy TileLink graph supplies the physical address width used in issue
++  * bundles; no transactions are sent on that graph.
++  */
++class CustomPathHarness(banks: Int)(implicit p: Parameters) extends LazyModule {
++  val client = TLClientNode(Seq(TLMasterPortParameters.v1(Seq(TLMasterParameters.v1("test")))))
++  val visibility = TLEphemeralNode()
++  val manager = TLManagerNode(Seq(TLSlavePortParameters.v1(Seq(TLSlaveParameters.v1(
++    address = Seq(AddressSet(0, 0xfffffffL)), supportsGet = TransferSizes(1, 32))), beatBytes = 32)))
++  manager := visibility := client
++
++  lazy val module = new Impl
++  class Impl extends LazyModuleImp(CustomPathHarness.this) {
++    client.out.foreach { case (b, _) => b := DontCare }
++    manager.in.foreach { case (b, _) => b := DontCare }
++    implicit val vp: Parameters = p.alterPartial {
++      case TileVisibilityNodeKey => visibility
++      case VectorParamsKey => p(VectorParamsKey).copy(vrfBanking = banks)
++    }
++    val io = IO(new Bundle {
++      val dispatch = Flipped(Decoupled(new Bundle {
++        val word = UInt(32.W)
++        val dt = UInt(64.W)
++        val f32 = Bool()
++        val vat = UInt(3.W)
++      }))
++      val ordinaryRead = Flipped(new VectorReadIO()(vp))
++      val loadWrite = Flipped(Decoupled(new VectorWrite(256)(vp)))
++      val pipeWrite = Input(Valid(new VectorWrite(256)(vp)))
++      val allowWrite = Input(Bool())
++      val olderReads = Input(UInt(64.W))
++      val olderWrites = Input(UInt(64.W))
++      val rintent = Output(UInt(64.W))
++      val wintent = Output(UInt(64.W))
++      val issued = Output(Valid(new CustomExecuteMicroOp()(vp)))
++      val committed = Output(Valid(new VectorWrite(256)(vp)))
++      val hazards = Output(UInt(64.W))
++      val busy = Output(Bool())
++    })
++    val seq = Module(new CustomSequencer(Seq(VFPID64B, VFPID32B))(vp))
++    val unit = Module(new CustomExecutionUnit()(vp))
++    val vrf = Module(new RegisterFile(Seq(1), Seq(1), 1, 1)(vp))
++    seq.io.dis.valid := io.dispatch.valid
++    io.dispatch.ready := seq.io.dis.ready
++    seq.io.dis.bits := 0.U.asTypeOf(seq.io.dis.bits)
++    seq.io.dis.bits.bits := io.dispatch.bits.word
++    seq.io.dis.bits.rs1_data := io.dispatch.bits.dt
++    seq.io.dis.bits.vconfig.vl := 8.U
++    seq.io.dis.bits.vconfig.vtype.vsew := Mux(io.dispatch.bits.f32, 2.U, 3.U)
++    seq.io.dis.bits.vat := io.dispatch.bits.vat
++    seq.io.vat_head := 7.U
++    seq.io.dis_stall := false.B
++    seq.io.older_reads := io.olderReads
++    seq.io.older_writes := io.olderWrites | unit.io.hazards
++    Seq(seq.io.rvs1, seq.io.rvd, seq.io.rvm).foreach { r => r.req.ready := false.B; r.resp := 0.U }
++    seq.io.perm.req.ready := false.B
++    seq.io.perm.data := 0.U
++    seq.io.acc.valid := false.B
++    seq.io.acc.bits := 0.U.asTypeOf(seq.io.acc.bits)
++    unit.io.iss <> seq.io.iss
++    unit.io.rvs2_data := seq.io.rvs2.resp
++    unit.io.writePending := vrf.io.ll_pending.map { pending =>
++      pending.valid && pending.bits === unit.io.pendingEg
++    }.reduce(_ || _)
++    val readArb = Module(new OldestRRArbiter(2)(vp))
++    readArb.io.in(0) <> io.ordinaryRead.req
++    readArb.io.in(1) <> seq.io.rvs2.req
++    vrf.io.read(0)(0).req <> readArb.io.out
++    io.ordinaryRead.resp := vrf.io.read(0)(0).resp
++    seq.io.rvs2.resp := vrf.io.read(0)(0).resp
++    vrf.io.mask_read(0)(0).req.valid := false.B
++    vrf.io.mask_read(0)(0).req.bits := 0.U.asTypeOf(vrf.io.mask_read(0)(0).req.bits)
++    val writeArb = Module(new RRArbiter(new VectorWrite(256)(vp), 2))
++    writeArb.io.in(0) <> io.loadWrite
++    writeArb.io.in(1).valid := unit.io.write.valid && io.allowWrite
++    writeArb.io.in(1).bits := unit.io.write.bits
++    unit.io.write.ready := writeArb.io.in(1).ready && io.allowWrite
++    vrf.io.ll_writes(0) <> writeArb.io.out
++    vrf.io.pipe_writes(0) := io.pipeWrite
++    io.rintent := Mux(seq.io.seq_hazard.valid, seq.io.seq_hazard.bits.rintent, 0.U)
++    io.wintent := Mux(seq.io.seq_hazard.valid, seq.io.seq_hazard.bits.wintent, 0.U)
++    io.issued.valid := seq.io.iss.fire
++    io.issued.bits := seq.io.iss.bits
++    io.committed.valid := unit.io.write.fire
++    io.committed.bits := unit.io.write.bits
++    io.hazards := unit.io.hazards
++    io.busy := seq.io.busy || unit.io.busy
++  }
++}
++
++class CustomPathSpec extends AnyFlatSpec with ChiselScalatestTester {
++  behavior of "VFPID shared VRF path"
++  private def bits(x: Double) = BigInt(java.lang.Double.doubleToRawLongBits(x)) & ((BigInt(1) << 64) - 1)
++  private def data(xs: Double*) = xs.zipWithIndex.map { case(x, i) => bits(x) << (64 * i) }.foldLeft(BigInt(0))(_ | _)
++
++  for (banks <- Seq(2, 4)) {
++    it should s"retain hazards and results across arbitration, divider dispatch and $banks-bank write collisions" in {
++      implicit val p: Parameters = VFPIDTestParameters()
++      test(LazyModule(new CustomPathHarness(banks)).module).withAnnotations(Seq(VerilatorBackendAnnotation, VerilatorFlags(Seq("--output-split", "0", "--output-split-cfuncs", "0")), TargetDirAnnotation(s"generators/saturn/test_run_dir/custom-path-$banks"))) { dut =>
++        dut.io.dispatch.valid.poke(false.B)
++        dut.io.loadWrite.valid.poke(false.B)
++        dut.io.pipeWrite.valid.poke(false.B)
++        dut.io.ordinaryRead.req.valid.poke(false.B)
++        dut.io.ordinaryRead.req.bits.oldest.poke(false.B)
++        dut.io.olderReads.poke(0.U); dut.io.olderWrites.poke(0.U)
++        dut.io.allowWrite.poke(false.B)
++        dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
++        val fullMask = (BigInt(1) << 256) - 1
++        // Two independent axes in v1 and v2, plus a same-bank collision target.
++        for ((eg, value) <- Seq(2 -> data(5, 2, 3, 4), 3 -> data(5, 6, 7, 8),
++                              4 -> data(9, 3, 2, 1), 5 -> data(4, 7, 1, 0))) {
++          dut.io.loadWrite.valid.poke(true.B)
++          dut.io.loadWrite.bits.eg.poke(eg.U)
++          dut.io.loadWrite.bits.data.poke(value.U)
++          dut.io.loadWrite.bits.mask.poke(fullMask.U)
++          dut.io.loadWrite.ready.expect(true.B)
++          dut.clock.step()
++        }
++        dut.io.loadWrite.valid.poke(false.B); dut.clock.step(2)
++        // Block v1's first half with an older reader. No read intent may be
++        // released merely because a speculative VRF request would be ready.
++        dut.io.olderReads.poke((BigInt(1) << 2).U)
++        dut.io.dispatch.valid.poke(true.B)
++        dut.io.dispatch.bits.word.poke("h0e1550d7".U) // v1..v1, f64
++        dut.io.dispatch.bits.dt.poke(bits(0.1).U)
++        dut.io.dispatch.bits.f32.poke(false.B)
++        dut.io.dispatch.bits.vat.poke(0.U)
++        dut.clock.step()
++        dut.io.dispatch.valid.poke(false.B)
++        for (_ <- 0 until 6) {
++          dut.io.issued.valid.expect(false.B)
++          dut.io.rintent.expect((BigInt(3) << 2).U)
++          dut.clock.step()
++        }
++        dut.io.olderReads.poke(0.U)
++        dut.io.ordinaryRead.req.valid.poke(true.B)
++        dut.io.ordinaryRead.req.bits.eg.poke(4.U)
++        // Queue a non-fast dt on exactly the first instruction's final issue.
++        dut.io.dispatch.valid.poke(true.B)
++        dut.io.dispatch.bits.word.poke("h0e255157".U) // v2..v2, f64
++        dut.io.dispatch.bits.dt.poke(bits(0.3).U)
++        dut.io.dispatch.bits.vat.poke(1.U)
++        var dispatched = false
++        var issued = Vector.empty[Int]
++        var writes = Vector.empty[(Int, BigInt)]
++        var ticks = 0
++        var sawStalledResult = false
++        while ((writes.size < 2 || dut.io.busy.peek().litToBoolean) && ticks < 300) {
++          if (dut.io.dispatch.valid.peek().litToBoolean && dut.io.dispatch.ready.peek().litToBoolean) {
++            dispatched = true
++          }
++          if (dut.io.issued.valid.peek().litToBoolean) {
++            val eg = dut.io.issued.bits.eg.peek().litValue.toInt
++            issued :+= eg
++            dut.io.issued.bits.dt_inv.expect(bits(if (eg < 4) 10.0 else 1.0 / 0.3).U)
++          }
++          if ((dut.io.hazards.peek().litValue & 8) != 0 && ticks >= 50 && ticks < 75) {
++            sawStalledResult = true
++            assert((dut.io.hazards.peek().litValue & 8) != 0)
++          }
++          // Force a bank conflict after releasing the VCU result: its first
++          // write goes to the bank's hiccup buffer, subsequent writes wait.
++          dut.io.pipeWrite.valid.poke((ticks >= 64 && ticks < 75).B)
++          dut.io.pipeWrite.bits.eg.poke((3 + banks * 4).U)
++          dut.io.pipeWrite.bits.mask.poke(fullMask.U)
++          dut.io.pipeWrite.bits.data.poke(data(1, 2, 3, 4).U)
++          dut.io.allowWrite.poke((ticks >= 65).B)
++          if (dut.io.committed.valid.peek().litToBoolean) {
++            writes :+= (dut.io.committed.bits.eg.peek().litValue.toInt -> dut.io.committed.bits.data.peek().litValue)
++          }
++          dut.clock.step()
++          if (dispatched) dut.io.dispatch.valid.poke(false.B)
++          ticks += 1
++        }
++        assert(ticks < 300 && dispatched && sawStalledResult)
++        assert(issued == Vector(2, 3, 4, 5), s"unexpected issue sequence $issued")
++        assert(writes.map(_._1) == Vector(3, 5))
++        dut.io.pipeWrite.valid.poke(false.B); dut.clock.step(2)
++        val expected = Seq(
++          3 -> data(5, Math.fma(3.0, 0.1, 0.0) + 6.0, 3, (3 * 3 + (Math.fma(3.0, 0.1, 0.0) + 6.0) * 4) + ((3 - 7) * 10.0) * 5),
++          5 -> data(4, Math.fma(6.0, 0.3, 0.0) + 7.0, 6, (6 * 2 + (Math.fma(6.0, 0.3, 0.0) + 7.0)) + ((6 - 1) * (1.0 / 0.3)) * 4))
++        for ((eg, value) <- expected) {
++          dut.io.ordinaryRead.req.bits.eg.poke(eg.U)
++          dut.io.ordinaryRead.req.ready.expect(true.B)
++          dut.io.ordinaryRead.resp.expect(value.U)
++        }
++      }
++    }
++  }
++
++  it should "execute FP32 through the sequencer and preserve untouched VRF lanes" in {
++    implicit val p: Parameters = VFPIDTestParameters()
++    test(LazyModule(new CustomPathHarness(2)).module).withAnnotations(Seq(
++      VerilatorBackendAnnotation,
++      VerilatorFlags(Seq("--output-split", "0", "--output-split-cfuncs", "0")),
++      TargetDirAnnotation("generators/saturn/test_run_dir/custom-path-f32"))) { dut =>
++      val xs = Seq(5.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f)
++      def packed32(values: Seq[Float]): BigInt = values.zipWithIndex.map { case (x, i) =>
++        (BigInt(java.lang.Float.floatToRawIntBits(x)) & BigInt("ffffffff", 16)) << (32 * i)
++      }.foldLeft(BigInt(0))(_ | _)
++      dut.io.dispatch.valid.poke(false.B)
++      dut.io.ordinaryRead.req.valid.poke(false.B)
++      dut.io.ordinaryRead.req.bits.oldest.poke(false.B)
++      dut.io.loadWrite.valid.poke(false.B)
++      dut.io.pipeWrite.valid.poke(false.B)
++      dut.io.olderReads.poke(0.U); dut.io.olderWrites.poke(0.U)
++      dut.io.allowWrite.poke(true.B)
++      dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
++      dut.io.loadWrite.valid.poke(true.B)
++      dut.io.loadWrite.bits.eg.poke(2.U)
++      dut.io.loadWrite.bits.data.poke(packed32(xs).U)
++      dut.io.loadWrite.bits.mask.poke(((BigInt(1) << 256) - 1).U)
++      dut.io.loadWrite.ready.expect(true.B)
++      dut.clock.step()
++      dut.io.loadWrite.valid.poke(false.B)
++      dut.clock.step(2)
++      dut.io.dispatch.bits.word.poke("h061550d7".U)
++      dut.io.dispatch.bits.dt.poke((BigInt(java.lang.Float.floatToRawIntBits(0.1f)) & BigInt("ffffffff", 16)).U)
++      dut.io.dispatch.bits.f32.poke(true.B)
++      dut.io.dispatch.bits.vat.poke(0.U)
++      dut.io.dispatch.valid.poke(true.B)
++      dut.io.dispatch.ready.expect(true.B)
++      dut.clock.step(); dut.io.dispatch.valid.poke(false.B)
++      var issueEgs = Vector.empty[Int]
++      var committed = false
++      var ticks = 0
++      while ((!committed || dut.io.busy.peek().litToBoolean) && ticks < 150) {
++        if (dut.io.issued.valid.peek().litToBoolean) issueEgs :+= dut.io.issued.bits.eg.peek().litValue.toInt
++        if (dut.io.committed.valid.peek().litToBoolean) {
++          dut.io.committed.bits.eg.expect(2.U)
++          dut.io.committed.bits.mask.expect((((BigInt(1) << 96) - 1) << 160).U)
++          committed = true
++        }
++        dut.clock.step(); ticks += 1
++      }
++      assert(committed && ticks < 150 && issueEgs == Vector(2, 3), s"FP32 issues: $issueEgs")
++      val err = Math.fma(xs(0).toDouble, 1.0, -xs(1).toDouble)
++      val integ = Math.fma(Math.fma(err, 0.1f.toDouble, 0.0), 1.0, xs(5).toDouble)
++      val out = Math.fma(Math.fma(Math.fma(xs(2).toDouble, err, 0.0), 1.0,
++        Math.fma(integ, xs(3).toDouble, 0.0)), 1.0,
++        Math.fma(Math.fma(Math.fma(err, 1.0, -xs(6).toDouble), 10.0, 0.0), xs(4).toDouble, 0.0))
++      dut.io.ordinaryRead.req.valid.poke(true.B)
++      dut.io.ordinaryRead.req.bits.eg.poke(2.U)
++      for (_ <- 0 until 10 if !dut.io.ordinaryRead.req.ready.peek().litToBoolean) dut.clock.step()
++      dut.io.ordinaryRead.req.ready.expect(true.B)
++      dut.io.ordinaryRead.resp.expect(packed32(xs.take(5) ++ Seq(integ.toFloat, err.toFloat, out.toFloat)).U)
++    }
++  }
++
++}
+diff --git a/src/test/scala/exu/CustomExecutionUnitSpec.scala b/src/test/scala/exu/CustomExecutionUnitSpec.scala
+new file mode 100644
+index 0000000000000000000000000000000000000000..72b0095542988e2334433d41cd66d5e74f508d33
+--- /dev/null
++++ b/src/test/scala/exu/CustomExecutionUnitSpec.scala
+@@ -0,0 +1,240 @@
++package saturn.exu
++
++import chisel3._
++import chiseltest._
++import chiseltest.simulator.VerilatorFlags
++import firrtl2.options.TargetDirAnnotation
++import org.scalatest.flatspec.AnyFlatSpec
++import org.chipsalliance.cde.config.Parameters
++import freechips.rocketchip.rocket._
++import freechips.rocketchip.tile._
++import saturn.common._
++
++object VFPIDTestParameters {
++  def apply(): Parameters = Parameters.empty.alterPartial {
++    case TileKey => RocketTileParams(core = RocketCoreParams(vector = Some(RocketCoreVectorParams(
++      build = _ => throw new UnsupportedOperationException("unit test"),
++      vLen = 512, eLen = 64, vfLen = 64, vfh = false, vMemDataBits = 256,
++      decoder = _ => throw new UnsupportedOperationException("unit test"),
++      useDCache = true, issueVConfig = false, vExts = Nil))))
++    case VectorParamsKey => VectorParams.refParams.copy(dLen = 256, enableVFPID = true)
++  }
++}
++
++class CustomExecutionUnitSpec extends AnyFlatSpec with ChiselScalatestTester {
++  behavior of "VFPID parallel datapath"
++
++  private def bits64(x: Double): BigInt = BigInt(java.lang.Double.doubleToRawLongBits(x)) & ((BigInt(1) << 64) - 1)
++  private def bits32(x: Double): BigInt = BigInt(java.lang.Float.floatToRawIntBits(x.toFloat)) & ((BigInt(1) << 32) - 1)
++  private def packed(xs: Seq[BigInt], width: Int): BigInt = xs.zipWithIndex.map { case (x, i) => x << (i * width) }.foldLeft(BigInt(0))(_ | _)
++
++  it should "preserve rounded PID results, pair delayed halves, and hold writeback through stalls" in {
++    implicit val p: Parameters = VFPIDTestParameters()
++    test(new CustomExecutionUnit).withAnnotations(Seq(VerilatorBackendAnnotation, VerilatorFlags(Seq("--output-split", "0", "--output-split-cfuncs", "0")), TargetDirAnnotation("generators/saturn/test_run_dir/custom-execution"))) { dut =>
++      val rng = new scala.util.Random(0x504944)
++      dut.io.iss.valid.poke(false.B)
++      dut.io.writePending.poke(false.B)
++      dut.io.write.ready.poke(false.B)
++      dut.io.rvs2_data.poke(0.U)
++      dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
++      var checked = 0
++      for (f32 <- Seq(false, true); n <- 0 until 160) {
++        val random = Seq.fill(8) {
++          if (n % 4 == 0) java.lang.Double.longBitsToDouble(rng.nextLong())
++          else (rng.nextDouble() - 0.5) * 200.0
++        }
++        val special = Seq(
++          Seq(0.0, -0.0, 1.0, 1.0, 1.0, -0.0, 0.0, 0.0),
++          Seq(-0.0, 0.0, 1.0, 1.0, 1.0, -0.0, 0.0, 0.0),
++          Seq(1.0, 1.0, 2.0, 3.0, 4.0, 5.0, 0.0, 0.0),
++          Seq(Double.PositiveInfinity, 2.0, 1.0, 2.0, 3.0, 4.0, 5.0, 0.0),
++          Seq(Double.NaN, 2.0, 1.0, 2.0, 3.0, 4.0, 5.0, 0.0),
++          Seq(java.lang.Double.MIN_VALUE, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0),
++          Seq(Double.MaxValue, -Double.MaxValue, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0),
++          Seq(java.lang.Float.MIN_VALUE.toDouble, 0.0, 1.0, 1.0, 1.0, 0.0, 0.0, 0.0))
++        val xs = (if (n < special.size) special(n) else random).map(x => if (f32) x.toFloat.toDouble else x)
++        val dt = if (n % 2 == 0) 0.1 else 0.003125
++        val inverse = if (n % 2 == 0) 10.0 else 320.0
++        val actualDt = if (f32) dt.toFloat.toDouble else dt
++        val err = Math.fma(xs(0), 1.0, -xs(1))
++        val prop = Math.fma(xs(2), err, 0.0)
++        val integ = Math.fma(Math.fma(err, actualDt, 0.0), 1.0, xs(5))
++        val deriv = Math.fma(Math.fma(err, 1.0, -xs(6)), inverse, 0.0)
++        val out = Math.fma(Math.fma(prop, 1.0, Math.fma(integ, xs(3), 0.0)), 1.0, Math.fma(deriv, xs(4), 0.0))
++        val eg = (n % 32) * 2
++        def issue(group: Int, data: BigInt): Unit = {
++          dut.io.iss.bits.eg.poke(group.U)
++          dut.io.iss.bits.eidx.poke((if (group % 2 == 0) 0 else 4).U)
++          dut.io.iss.bits.vat.poke((n % 8).U)
++          dut.io.iss.bits.tail.poke(true.B)
++          dut.io.iss.bits.isF32.poke(f32.B)
++          dut.io.iss.bits.dt.poke(bits64(actualDt).U)
++          dut.io.iss.bits.dt_inv.poke(bits64(inverse).U)
++          dut.io.rvs2_data.poke(data.U)
++          dut.io.iss.valid.poke(true.B)
++          dut.io.iss.ready.expect(true.B)
++          dut.clock.step()
++          dut.io.iss.valid.poke(false.B)
++        }
++        issue(eg, if (f32) packed(xs.map(bits32), 32) else packed(xs.take(4).map(bits64), 64))
++        if (!f32) {
++          dut.io.hazards.expect(0.U)
++          if (n % 11 != 0) dut.clock.step(n % 11)
++          issue(eg + 1, packed(xs.drop(4).map(bits64), 64))
++        } else {
++          // The legacy no-op odd token can arrive during active arithmetic.
++          if (n % 5 != 0) dut.clock.step(n % 5)
++          issue(eg + 1, BigInt(0))
++        }
++        var cycles = 0
++        while (!dut.io.write.valid.peek().litToBoolean && cycles < 80) {
++          dut.io.hazards.expect((BigInt(1) << (if (f32) eg else eg + 1)).U)
++          dut.clock.step(); cycles += 1
++        }
++        assert(cycles < 80, "arithmetic completion timeout")
++        if (!f32 && n == 0) println(s"FP64 latency after accepting second EG: $cycles cycles to write.valid")
++        val data = dut.io.write.bits.data.peek().litValue
++        val width = if (f32) 32 else 64
++        val offset = if (f32) 160 else 64
++        val mask = ((BigInt(1) << 256) - 1) ^ ((BigInt(1) << offset) - 1)
++        dut.io.write.bits.mask.expect(mask.U)
++        dut.io.write.bits.eg.expect((if (f32) eg else eg + 1).U)
++        Seq(integ, err, out).zipWithIndex.foreach { case (expected, i) =>
++          val actual = (data >> (offset + width * i)) & ((BigInt(1) << width) - 1)
++          val expectedBits = if (f32) bits32(expected) else bits64(expected)
++          val actualValue = if (f32) java.lang.Float.intBitsToFloat(actual.toInt).toDouble else java.lang.Double.longBitsToDouble(actual.toLong)
++          assert(actual == expectedBits || (expected.isNaN && actualValue.isNaN),
++            s"f32=$f32 case=$n field=$i actual=${actual.toString(16)} expected=${expectedBits.toString(16)}")
++        }
++        // A blocked result and its hazard must remain stable even if input toggles.
++        dut.io.iss.bits.eg.poke(((eg + 2) % 64).U)
++        dut.io.iss.valid.poke(false.B)
++        for (_ <- 0 until (1 + n % 13)) {
++          dut.io.write.valid.expect(true.B)
++          dut.io.write.bits.data.expect(data.U)
++          dut.io.hazards.expect((BigInt(1) << (if (f32) eg else eg + 1)).U)
++          dut.clock.step()
++        }
++        dut.io.iss.valid.poke(false.B)
++        dut.io.writePending.poke(true.B)
++        dut.io.write.ready.poke(true.B)
++        dut.clock.step()
++        dut.clock.step(3)
++        dut.io.hazards.expect((BigInt(1) << (if (f32) eg else eg + 1)).U)
++        dut.io.busy.expect(true.B)
++        dut.io.write.valid.expect(false.B)
++        dut.io.writePending.poke(false.B)
++        dut.clock.step()
++        dut.io.write.ready.poke(false.B)
++        dut.io.busy.expect(false.B)
++        dut.io.hazards.expect(0.U)
++        checked += 1
++      }
++      println(s"Checked $checked FP32/FP64 PID transactions with delayed inputs and stalled writes")
++      // Reset must discard an unmatched first half without producing a result.
++      dut.io.iss.bits.eg.poke(0.U)
++      dut.io.iss.bits.isF32.poke(false.B)
++      dut.io.iss.valid.poke(true.B); dut.clock.step()
++      dut.io.iss.valid.poke(false.B)
++      dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
++      dut.io.busy.expect(false.B); dut.io.write.valid.expect(false.B)
++    }
++  }
++
++  it should "overlap 32 motors with one FP64 input and output axis every two cycles" in {
++    implicit val p: Parameters = VFPIDTestParameters()
++    test(new CustomExecutionUnit).withAnnotations(Seq(VerilatorBackendAnnotation, VerilatorFlags(Seq("--output-split", "0", "--output-split-cfuncs", "0")),
++      TargetDirAnnotation("generators/saturn/test_run_dir/custom-throughput"))) { dut =>
++      dut.io.iss.valid.poke(false.B)
++      dut.io.write.ready.poke(true.B)
++      dut.io.writePending.poke(false.B)
++      dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
++      val outputCycles = scala.collection.mutable.ArrayBuffer.empty[Int]
++      var outputs = 0
++      var peakInflight = 0
++      var cycle = 0
++      while (cycle < 64 || outputs < 32 || dut.io.busy.peek().litToBoolean) {
++        assert(cycle < 120, "streaming completion timeout")
++        dut.io.iss.valid.poke((cycle < 64).B)
++        if (cycle < 64) {
++          val axis = cycle / 2
++          dut.io.iss.bits.eg.poke(cycle.U)
++          dut.io.iss.bits.eidx.poke((if (cycle % 2 == 0) 0 else 4).U)
++          dut.io.iss.bits.vat.poke((axis % 8).U)
++          dut.io.iss.bits.isF32.poke(false.B)
++          dut.io.iss.bits.tail.poke((cycle == 63).B)
++          dut.io.iss.bits.dt.poke(bits64(0.1).U)
++          dut.io.iss.bits.dt_inv.poke(bits64(10.0).U)
++          val values = if (cycle % 2 == 0) Seq(axis + 2.0, 1.0, 3.0, 4.0) else Seq(5.0, 6.0, 7.0, 8.0)
++          dut.io.rvs2_data.poke(packed(values.map(bits64), 64).U)
++          dut.io.iss.ready.expect(true.B) // No arithmetic-induced bubbles.
++        }
++        peakInflight = peakInflight.max(dut.io.hazards.peek().litValue.bitCount)
++        if (dut.io.write.valid.peek().litToBoolean) {
++          val err = outputs + 1.0
++          val integ = Math.fma(Math.fma(err, 0.1, 0.0), 1.0, 6.0)
++          val prop = Math.fma(3.0, err, 0.0)
++          val deriv = Math.fma(Math.fma(err, 1.0, -7.0), 10.0, 0.0)
++          val out = Math.fma(Math.fma(prop, 1.0, Math.fma(integ, 4.0, 0.0)), 1.0, Math.fma(deriv, 5.0, 0.0))
++          dut.io.write.bits.eg.expect((outputs * 2 + 1).U)
++          dut.io.write.bits.data.expect(packed(Seq(0.0, integ, err, out).map(bits64), 64).U)
++          outputCycles += cycle
++          outputs += 1
++        }
++        dut.clock.step(); cycle += 1
++      }
++      assert(outputs == 32 && peakInflight >= 8)
++      assert(outputCycles.sliding(2).forall(xs => xs(1) - xs(0) == 2), s"output cycles: $outputCycles")
++      println(s"32-axis stream: first result cycle ${outputCycles.head}, II=2, peak pending axes=$peakInflight")
++    }
++  }
++
++  it should "stop at the output credit limit and resume all motors after writeback unblocks" in {
++    implicit val p: Parameters = VFPIDTestParameters()
++    test(new CustomExecutionUnit).withAnnotations(Seq(VerilatorBackendAnnotation,
++      VerilatorFlags(Seq("--output-split", "0", "--output-split-cfuncs", "0")),
++      TargetDirAnnotation("generators/saturn/test_run_dir/custom-credits"))) { dut =>
++      dut.io.iss.valid.poke(false.B)
++      dut.io.write.ready.poke(false.B)
++      dut.io.writePending.poke(false.B)
++      dut.reset.poke(true.B); dut.clock.step(2); dut.reset.poke(false.B)
++      var input = 0
++      var output = 0
++      var sawFull = false
++      for (cycle <- 0 until 150 if output < 32) {
++        // Keep the sink blocked long enough to fill every reserved credit.
++        dut.io.write.ready.poke((cycle >= 70).B)
++        dut.io.iss.valid.poke((input < 64).B)
++        if (input < 64) {
++          dut.io.iss.bits.eg.poke(input.U)
++          dut.io.iss.bits.eidx.poke((if ((input & 1) == 0) 0 else 4).U)
++          dut.io.iss.bits.vat.poke(0.U)
++          dut.io.iss.bits.isF32.poke(false.B)
++          dut.io.iss.bits.tail.poke((input == 63).B)
++          dut.io.iss.bits.dt.poke(bits64(0.1).U)
++          dut.io.iss.bits.dt_inv.poke(bits64(10.0).U)
++          val values = if ((input & 1) == 0) Seq(input / 2 + 2.0, 1.0, 3.0, 4.0)
++            else Seq(5.0, 6.0, 7.0, 8.0)
++          dut.io.rvs2_data.poke(packed(values.map(bits64), 64).U)
++        }
++        if (cycle >= 55 && cycle < 70) {
++          assert(input < 64 && dut.io.hazards.peek().litValue.bitCount == 16)
++          sawFull = true
++        }
++        if (dut.io.write.valid.peek().litToBoolean && cycle >= 70) {
++          dut.io.write.bits.eg.expect((2 * output + 1).U)
++          output += 1
++        }
++        if (input < 64 && dut.io.iss.ready.peek().litToBoolean) input += 1
++        dut.clock.step()
++      }
++      assert(sawFull && input == 64 && output == 32)
++      // The final accepted write retires on the following cycle.
++      dut.io.iss.valid.poke(false.B)
++      dut.clock.step()
++      dut.io.busy.expect(false.B)
++      dut.io.hazards.expect(0.U)
++    }
++  }
++
++}

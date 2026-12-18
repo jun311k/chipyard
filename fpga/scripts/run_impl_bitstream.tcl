@@ -28,6 +28,10 @@ file mkdir $rptdir
 # Load synthesis checkpoint
 open_checkpoint $synth_checkpoint_file
 
+# This target is reserved for the motor DUTY-write ILA build.  It observes
+# internal 50 MHz register-write strobes and does not require FPGA IO pins.
+source [file join [file dirname [info script]] "add_motor_ila.tcl"]
+
 # opt
 opt_design
 write_checkpoint -force [file join $wrkdir post_opt]

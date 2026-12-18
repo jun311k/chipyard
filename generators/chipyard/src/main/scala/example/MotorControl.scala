@@ -6,7 +6,7 @@ import org.chipsalliance.cde.config.{Parameters, Field, Config}
 import freechips.rocketchip.prci._
 import freechips.rocketchip.subsystem.{BaseSubsystem, PBUS}
 import freechips.rocketchip.diplomacy._
-import freechips.rocketchip.regmapper.{RegField, RegFieldDesc}
+import freechips.rocketchip.regmapper.{RegField, RegFieldDesc, RegWriteFn}
 import freechips.rocketchip.resources.SimpleDevice
 import freechips.rocketchip.tilelink._
 
@@ -19,7 +19,7 @@ case class MotorParams(
     pwmWidth: Int = 16,        // duty/period 비트폭
     encWidth: Int = 32,        // 엔코더 위치 카운터 비트폭 (SW에서 int32_t로 캐스팅 → 2의 보수)
     channelStride: Int = 0x20, // 채널당 레지스터 블록 간격 (바이트)
-    defaultPeriod: Int = 5000, // 100MHz / 5000 = 20kHz
+    defaultPeriod: Int = 5000, // pbus_clk / 5000 (75MHz→15kHz, 50MHz→10kHz)
     defaultDuty: Int = 2500    // duty 50%
 )
 
@@ -56,6 +56,17 @@ class MotorTL(params: MotorParams, beatBytes: Int)(implicit p: Parameters)
     val ew = params.encWidth
 
     withClockAndReset(clock, reset) {
+      // ILA observes the accepted DUTY MMIO writes, not the PWM waveform.  The
+      // signals stay internal to the FPGA; dontTouch preserves their names for
+      // the post-synthesis ILA insertion script.
+      val ilaClock = Wire(Clock()).suggestName("ila_clock")
+      val ilaDutyWrite = Wire(Vec(params.nChannels, Bool())).suggestName("ila_duty_write")
+      val ilaDuty = Wire(Vec(params.nChannels, UInt(w.W))).suggestName("ila_duty")
+      ilaClock := clock
+      dontTouch(ilaClock)
+      dontTouch(ilaDutyWrite)
+      dontTouch(ilaDuty)
+
       // 채널별 regmap 항목을 모아둘 버퍼: RegField.Map = (오프셋, Seq[RegField])
       val allFields = scala.collection.mutable.ArrayBuffer[RegField.Map]()
 
@@ -67,6 +78,9 @@ class MotorTL(params: MotorParams, beatBytes: Int)(implicit p: Parameters)
         val direction = RegInit(0.U(1.W))
         val duty      = RegInit(params.defaultDuty.U(w.W))
         val period    = RegInit(params.defaultPeriod.U(w.W))
+        val dutyWrite = WireDefault(false.B)
+        ilaDutyWrite(c) := dutyWrite
+        ilaDuty(c) := duty
 
         // ── PWM 생성 ──
         val count = RegInit(0.U(w.W))
@@ -74,9 +88,13 @@ class MotorTL(params: MotorParams, beatBytes: Int)(implicit p: Parameters)
           .otherwise { count := count + 1.U }
         val pwm = count < duty
 
+        // 실물 VCU118 배선은 J53 핀 수(8) 때문에 ENA/ENB 를 L298N 모듈 점퍼로 5V 고정하고
+        // in1/in2 에 PWM 을 싣는다 (sign-magnitude, 2026-09-03):
+        //   정회전: in1=PWM, in2=0   역회전: in1=0, in2=PWM   enable=0: 둘 다 0 (브레이크)
+        // ena 출력은 ENA 배선 호환 + 시뮬 플랜트(WithSimMotorPlant 의 ena&in1 판정)용으로 유지.
         io.ch(c).ena := enable(0) & pwm
-        io.ch(c).in1 := enable(0) & ~direction(0)
-        io.ch(c).in2 := enable(0) &  direction(0)
+        io.ch(c).in1 := enable(0) & ~direction(0) & pwm
+        io.ch(c).in2 := enable(0) &  direction(0) & pwm
 
         // ── 엔코더 입력: 2단 FF 동기화 (메타스테이빌리티 방지) ──
         // 리셋값 false.B: 미초기화 FF의 부팅 직후 스퓨리어스 ±1 카운트 방지
@@ -106,7 +124,11 @@ class MotorTL(params: MotorParams, beatBytes: Int)(implicit p: Parameters)
         allFields += (base + 0x00) -> Seq(
           RegField(1, enable,    RegFieldDesc(s"enable$c", "motor enable")),
           RegField(1, direction, RegFieldDesc(s"dir$c",    "direction")))
-        allFields += (base + 0x04) -> Seq(RegField(w, duty,   RegFieldDesc(s"duty$c",   "PWM duty")))
+        allFields += (base + 0x04) -> Seq(RegField(w, duty, RegWriteFn((valid, data) => {
+          dutyWrite := valid
+          when(valid) { duty := data }
+          true.B
+        }), RegFieldDesc(s"duty$c", "PWM duty")))
         allFields += (base + 0x08) -> Seq(RegField(w, period, RegFieldDesc(s"period$c", "PWM period")))
         allFields += (base + 0x0C) -> Seq(RegField.r(w,  count,    RegFieldDesc(s"pwmcnt$c", "PWM counter", volatile = true)))
         allFields += (base + 0x10) -> Seq(RegField(ew, position,  RegFieldDesc(s"encpos$c", "encoder position", volatile = true)))

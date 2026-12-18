@@ -1,0 +1,21 @@
+diff --git a/src/main/resources/ara/vsrc/axi/typedef.svh b/src/main/resources/ara/vsrc/axi/typedef.svh
+new file mode 120000
+index 0000000000000000000000000000000000000000..130e7282b15a65d0bd107e5bb0170146d35a2c41
+--- /dev/null
++++ b/src/main/resources/ara/vsrc/axi/typedef.svh
+@@ -0,0 +1 @@
++/home/esca/chipyard/generators/ara/ara/hardware/deps/axi/src/axi/typedef.svh
+\ No newline at end of file
+diff --git a/src/main/scala/AraBlackbox.scala b/src/main/scala/AraBlackbox.scala
+index 21003005d6992df6b74a42e76d49ad09a1850442..304e00eba39e1b65211e2d5b968e982f1ad45736 100644
+--- a/src/main/scala/AraBlackbox.scala
++++ b/src/main/scala/AraBlackbox.scala
+@@ -113,5 +113,8 @@ class AraBlackbox(vLen: Int, nXacts: Int, nLanes: Int, axiIdWidth: Int, axiAddrW
+     })
+   })
+   addResource("/ara/vsrc/AraBlackbox.sv")
++  addResource("/ara/deps/axi/typedef.svh")
+ 
++  addResource("/ara/deps/axi/include/axi_pkg.sv")
++  addResource("/ara/deps/common_cells/src/cvxif_pkg.sv")
+ }

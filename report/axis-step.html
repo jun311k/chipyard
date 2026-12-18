@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>축 하나의 제어 루프 한 스텝</title>
+<style>
+  html,body{margin:0;padding:0;background:#fcfcfb;}
+  svg{display:block;}
+  text{font-family:'Noto Sans CJK KR','Noto Sans KR',sans-serif;}
+  .mono{font-family:'Noto Sans Mono CJK KR','DejaVu Sans Mono',monospace;}
+</style>
+</head>
+<body data-palette="#2a78d6,#eb6834">
+<svg width="2560" height="1580" viewBox="0 0 1280 790" xmlns="http://www.w3.org/2000/svg">
+  <rect x="0" y="0" width="1280" height="790" fill="#fcfcfb"/>
+
+  <!-- ── 제목 ── -->
+  <text x="64" y="54" font-size="34" font-weight="700" fill="#0b0b0b">축 하나의 제어 루프 한 스텝</text>
+  <text x="64" y="88" font-size="19" fill="#52514e">ENCPOS 읽기 → 각도 변환 → PID 연산 → DUTY 쓰기.  이 한 세트를 축 수만큼 순차로 반복한다.</text>
+
+  <!-- ══════════ A. 값이 지나가는 길 ══════════ -->
+  <text x="64" y="136" font-size="18" font-weight="600" fill="#0b0b0b">값이 지나가는 길</text>
+
+  <!-- CPU -->
+  <rect x="250" y="152" width="780" height="118" rx="12" fill="#ffffff" stroke="#e7e6e2" stroke-width="1.5"/>
+  <text x="272" y="180" font-size="15" fill="#898781">Rocket CPU  ·  rv64imafdc  ·  75 MHz</text>
+
+  <rect x="290" y="192" width="340" height="62" rx="8" fill="#eaf2fc" stroke="#2a78d6" stroke-width="1.2"/>
+  <text x="306" y="216" font-size="17" font-weight="600" fill="#0b0b0b">② 틱 → 각도</text>
+  <text x="306" y="240" font-size="14" fill="#52514e" class="mono">cp = (float)pos * 0.01f</text>
+
+  <path d="M 634 223 L 646 223" stroke="#898781" stroke-width="1.6"/>
+  <path d="M 650 223 L 641 218 L 641 228 Z" fill="#898781"/>
+
+  <rect x="650" y="192" width="360" height="62" rx="8" fill="#eaf2fc" stroke="#2a78d6" stroke-width="1.2"/>
+  <text x="666" y="216" font-size="17" font-weight="600" fill="#0b0b0b">③ PID 연산</text>
+  <text x="666" y="240" font-size="14" fill="#52514e" class="mono">o = kp*e + ki*i + kd*d</text>
+
+  <!-- 버스 구간 라벨 -->
+  <text x="640" y="336" font-size="15" fill="#898781" text-anchor="middle">TileLink  (SBus → PBus)</text>
+
+  <!-- ① 읽기 화살표 (위로) -->
+  <line x1="330" y1="388" x2="330" y2="290" stroke="#eb6834" stroke-width="2.5"/>
+  <path d="M 330 276 L 337.5 292 L 322.5 292 Z" fill="#eb6834"/>
+  <text x="350" y="306" font-size="17" font-weight="600" fill="#0b0b0b">① ENCPOS 읽기</text>
+  <text x="350" y="330" font-size="14" fill="#52514e">MMIO · 블로킹</text>
+  <text x="350" y="352" font-size="14" fill="#52514e">버스 왕복을 끝까지 기다린다</text>
+
+  <!-- ④ 쓰기 화살표 (아래로) -->
+  <line x1="950" y1="278" x2="950" y2="374" stroke="#eb6834" stroke-width="2.5"/>
+  <path d="M 950 390 L 942.5 374 L 957.5 374 Z" fill="#eb6834"/>
+  <text x="932" y="306" font-size="17" font-weight="600" fill="#0b0b0b" text-anchor="end">④ DUTY 쓰기</text>
+  <text x="932" y="330" font-size="14" fill="#52514e" text-anchor="end">MMIO · posted</text>
+  <text x="932" y="352" font-size="14" fill="#52514e" text-anchor="end">던져놓고 바로 다음 축으로</text>
+
+  <!-- MotorControl -->
+  <rect x="250" y="390" width="780" height="130" rx="12" fill="#ffffff" stroke="#e7e6e2" stroke-width="1.5"/>
+  <text x="272" y="418" font-size="15" fill="#898781">MotorControl @ 0x4000   (채널당 32 B)</text>
+
+  <rect x="290" y="430" width="290" height="72" rx="8" fill="#fdf0ea" stroke="#eb6834" stroke-width="1.2"/>
+  <text x="306" y="455" font-size="16" font-weight="600" fill="#0b0b0b">ENCPOS  +0x10</text>
+  <text x="306" y="477" font-size="13" fill="#52514e">엔코더 A/B 를 하드웨어가 자동 누적</text>
+  <text x="306" y="494" font-size="13" fill="#52514e">— CPU 는 결과만 가져온다</text>
+
+  <rect x="700" y="430" width="310" height="72" rx="8" fill="#fdf0ea" stroke="#eb6834" stroke-width="1.2"/>
+  <text x="716" y="455" font-size="16" font-weight="600" fill="#0b0b0b">DUTY  +0x04</text>
+  <text x="716" y="477" font-size="13" fill="#52514e">PWM 비교기가 매 클럭 count &lt; duty 를</text>
+  <text x="716" y="494" font-size="13" fill="#52514e">평가해 ENA 핀을 만든다</text>
+
+  <!-- ══════════ B. 걸리는 시간 ══════════ -->
+  <text x="64" y="578" font-size="18" font-weight="600" fill="#0b0b0b">걸리는 시간 (실측)</text>
+
+  <!-- 막대: 46 사이클을 780px 에 -->
+  <rect x="250"   y="598" width="116.7" height="46" rx="4" fill="#eb6834"/>
+  <rect x="370.7" y="598" width="623.6" height="46" rx="4" fill="#2a78d6"/>
+  <rect x="998.3" y="598" width="31.7"  height="46" rx="4" fill="#eb6834"/>
+  <text x="682" y="627" font-size="17" font-weight="600" fill="#ffffff" text-anchor="middle">③ PID 연산</text>
+
+  <!-- 범례 -->
+  <rect x="250" y="672" width="14" height="14" rx="3" fill="#eb6834"/>
+  <text x="272" y="685" font-size="17" fill="#0b0b0b">①②④ 버스 접근 + 변환 — 합 <tspan font-weight="700">9 사이클</tspan> (120 ns)</text>
+  <rect x="700" y="672" width="14" height="14" rx="3" fill="#2a78d6"/>
+  <text x="722" y="685" font-size="17" fill="#0b0b0b">③ PID 연산 — <tspan font-weight="700">37 사이클</tspan> (495 ns)</text>
+
+  <!-- 합계 -->
+  <line x1="250" y1="706" x2="1030" y2="706" stroke="#e1e0d9" stroke-width="1"/>
+  <text x="250" y="734" font-size="21" font-weight="700" fill="#0b0b0b">축 하나 = 46 사이클 = 613 ns</text>
+  <text x="1030" y="734" font-size="17" fill="#52514e" text-anchor="end">32축이면 19.6 µs — 1 kHz 제어 주기의 2 %</text>
+</svg>
+</body>
+</html>

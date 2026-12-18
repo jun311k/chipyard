@@ -1,0 +1,744 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>베어메탈 모터 모니터 — 코드 해설</title>
+<style>
+  @page { size: A4; margin: 18mm 16mm 20mm 16mm; }
+
+  :root{
+    --ink:#16181d; --muted:#5b6270; --line:#d9dce3; --soft:#f4f6f9;
+    --accent:#1f5fa8; --accent-soft:#eaf1fa; --warn:#a8541f; --warn-soft:#fdf3ea;
+    --code-bg:#f7f8fa; --kw:#8250df; --str:#0a7c4a; --cmt:#7a8494; --num:#b5501a;
+  }
+
+  *{ box-sizing:border-box; }
+  body{
+    font-family:"Noto Sans CJK KR","Noto Sans KR",sans-serif;
+    color:var(--ink); font-size:9.8pt; line-height:1.62; margin:0;
+    -webkit-print-color-adjust:exact; print-color-adjust:exact;
+  }
+
+  code,pre,.mono{ font-family:"Noto Sans Mono CJK KR","DejaVu Sans Mono",monospace; }
+
+  /* ── 표지 ── */
+  .cover{ padding:36mm 0 0; page-break-after:always; }
+  .cover .eyebrow{ color:var(--accent); font-size:9pt; letter-spacing:.14em; font-weight:700; }
+  .cover h1{ font-size:26pt; line-height:1.25; margin:8px 0 6px; letter-spacing:-.02em; }
+  .cover .sub{ color:var(--muted); font-size:11.5pt; margin-bottom:26px; }
+  .cover hr{ border:0; border-top:2px solid var(--accent); width:64px; margin:0 0 22px; }
+  .cover dl{ display:grid; grid-template-columns:80px 1fr; gap:5px 14px; font-size:9.5pt; margin:0; }
+  .cover dt{ color:var(--muted); }
+  .cover dd{ margin:0; }
+
+  .toc{ margin-top:30px; border-top:1px solid var(--line); padding-top:14px; }
+  .toc h2{ font-size:9pt; color:var(--muted); letter-spacing:.1em; margin:0 0 10px; }
+  .toc ol{ margin:0; padding-left:18px; font-size:9.5pt; line-height:2; }
+
+  /* ── 제목 ── */
+  h2.sec{
+    font-size:16pt; margin:0 0 4px; padding-bottom:7px;
+    border-bottom:2px solid var(--accent); letter-spacing:-.01em;
+    page-break-after:avoid;
+  }
+  h2.sec .n{ color:var(--accent); margin-right:9px; }
+  .sec-lead{ color:var(--muted); font-size:9.2pt; margin:6px 0 16px; }
+  h3{ font-size:11.5pt; margin:20px 0 8px; page-break-after:avoid; }
+  h4{ font-size:10pt; margin:15px 0 6px; color:var(--accent); page-break-after:avoid; }
+
+  p{ margin:8px 0; }
+  section{ page-break-before:always; }
+  section:first-of-type{ page-break-before:avoid; }
+
+  /* ── 표 ── */
+  table{ width:100%; border-collapse:collapse; margin:11px 0; font-size:9pt; page-break-inside:avoid; }
+  th{ background:var(--soft); text-align:left; font-weight:700; padding:7px 9px; border-bottom:1.5px solid var(--line); }
+  td{ padding:6px 9px; border-bottom:1px solid var(--line); vertical-align:top; }
+  td code, th code{ font-size:8.6pt; }
+  tr:last-child td{ border-bottom:none; }
+
+  /* ── 코드 ── */
+  pre{
+    background:var(--code-bg); border:1px solid var(--line); border-left:3px solid var(--accent);
+    border-radius:3px; padding:9px 11px; font-size:8.5pt; line-height:1.55;
+    overflow-x:auto; white-space:pre; margin:10px 0; page-break-inside:avoid;
+  }
+  pre.plain{ border-left-color:var(--muted); }
+  code{ background:var(--accent-soft); padding:1px 4px; border-radius:2px; font-size:8.8pt; }
+  pre code{ background:none; padding:0; font-size:inherit; }
+
+  .kw{ color:var(--kw); font-weight:600; }
+  .str{ color:var(--str); }
+  .cmt{ color:var(--cmt); font-style:italic; }
+  .num{ color:var(--num); }
+  .hl{ background:#fff3cd; }
+
+  /* ── 한 줄 해설 ── */
+  .walk{ margin:12px 0; page-break-inside:avoid; }
+  .walk .line{
+    background:var(--code-bg); border:1px solid var(--line); border-left:3px solid var(--accent);
+    padding:6px 10px; font-family:"Noto Sans Mono CJK KR","DejaVu Sans Mono",monospace;
+    font-size:8.6pt; border-radius:3px 3px 0 0; white-space:pre;
+  }
+  .walk .exp{
+    border:1px solid var(--line); border-top:none; border-left:3px solid var(--accent);
+    padding:7px 11px; font-size:9pt; border-radius:0 0 3px 3px; background:#fff;
+  }
+  .walk .exp p{ margin:4px 0; }
+  .walk .exp p:first-child{ margin-top:0; }
+  .walk .exp p:last-child{ margin-bottom:0; }
+
+  /* ── 강조 박스 ── */
+  .note, .warn{
+    padding:9px 12px; border-radius:3px; margin:12px 0; font-size:9.2pt;
+    page-break-inside:avoid;
+  }
+  .note{ background:var(--accent-soft); border-left:3px solid var(--accent); }
+  .warn{ background:var(--warn-soft); border-left:3px solid var(--warn); }
+  .note .t, .warn .t{ font-weight:700; display:block; margin-bottom:3px; }
+  .note .t{ color:var(--accent); }
+  .warn .t{ color:var(--warn); }
+  .note p:last-child, .warn p:last-child{ margin-bottom:0; }
+
+  ul,ol{ margin:8px 0; padding-left:20px; }
+  li{ margin:4px 0; }
+
+  .kbd{ background:#fff; border:1px solid var(--line); border-bottom-width:2px;
+        border-radius:3px; padding:1px 5px; font-size:8.4pt; }
+  .small{ font-size:8.6pt; color:var(--muted); }
+  b,strong{ font-weight:700; }
+</style>
+</head>
+<body>
+
+<!-- ══════════ 표지 ══════════ -->
+<div class="cover">
+  <div class="eyebrow">VCU118 · RISC-V · BARE-METAL</div>
+  <h1>베어메탈 모터 모니터<br>코드 해설</h1>
+  <div class="sub">파일 구조 · 전체 흐름 · 한 줄씩 읽기</div>
+  <hr>
+  <dl>
+    <dt>대상</dt><dd><code>software/motor-baremetal/</code></dd>
+    <dt>플랫폼</dt><dd>VCU118 (xcvu9p) · Rocket rv64imafdc · 75 MHz</dd>
+    <dt>Config</dt><dd><code>RocketMotorBaremetalVCU118Config</code></dd>
+    <dt>작성일</dt><dd>2026-08-16</dd>
+  </dl>
+
+  <div class="toc">
+    <h2>목차</h2>
+    <ol>
+      <li>파일 구조 — 무엇이 어떤 역할을 하는가</li>
+      <li>큰 그림 — 전원부터 프롬프트까지</li>
+      <li><code>monitor.c</code> 내부 구조</li>
+      <li>skew 측정 코드 — 한 줄씩</li>
+      <li>설계 결정 — 왜 이렇게 만들었나</li>
+      <li>빌드하고 올리는 법</li>
+    </ol>
+  </div>
+</div>
+
+
+<!-- ══════════ 1 ══════════ -->
+<section>
+<h2 class="sec"><span class="n">1</span>파일 구조</h2>
+<p class="sec-lead">전부 <code>software/motor-baremetal/</code> 안에 있다. 소스는 6개뿐이다.</p>
+
+<table>
+  <tr><th style="width:22%">파일</th><th style="width:11%">크기</th><th>역할</th></tr>
+  <tr><td><code>head.S</code></td><td>1.4 KB</td>
+      <td><b>어셈블리 스타트업.</b> 전원이 켜지고 제일 먼저 실행된다. 스택·전역포인터 설정, <code>.bss</code> 0으로 지우기, FPU 켜기. 끝나면 <code>main()</code> 호출</td></tr>
+  <tr><td><code>monitor.lds</code></td><td>1.1 KB</td>
+      <td><b>링커 스크립트.</b> 코드를 메모리 어디에 놓을지 지정. <code>head.S</code>를 맨 앞에 둬서 <code>_start</code>가 정확히 <code>0x80000000</code>에 오게 한다</td></tr>
+  <tr><td><code>monitor.c</code></td><td>18.7 KB</td>
+      <td><b>본체.</b> 명령 파싱, 모터 제어, MMIO 안전장치, skew 측정</td></tr>
+  <tr><td><code>uart.c</code></td><td>2.8 KB</td>
+      <td><b><code>kprintf</code> 구현.</b> 표준 라이브러리를 못 쓰므로 직접 작성</td></tr>
+  <tr><td><code>uart.h</code></td><td>2.0 KB</td>
+      <td>UART 레지스터 주소, 한 글자 입출력(<code>kputc</code>/<code>kgetc</code>)</td></tr>
+  <tr><td><code>Makefile</code></td><td>2.2 KB</td>
+      <td>빌드 규칙. 컴파일 옵션, <code>objcopy</code>로 flat binary 생성</td></tr>
+</table>
+
+<h3>부속</h3>
+<table>
+  <tr><th style="width:22%">경로</th><th>역할</th></tr>
+  <tr><td><code>test/test_monitor.c</code></td><td>호스트 테스트 102개. <b>진짜 <code>monitor.c</code>를 그대로 컴파일</b>한다 — 복사본이 아니라 어긋날 수가 없다</td></tr>
+  <tr><td><code>test/fake_uart.h</code></td><td>호스트용 UART 대체 선언</td></tr>
+  <tr><td><code>burn.sh</code></td><td>SD 카드 p1(섹터 34)에 payload 기록. 안전장치 6단계 포함</td></tr>
+</table>
+
+<div class="note">
+  <span class="t">왜 표준 라이브러리를 못 쓰나</span>
+  <p>이 config는 <code>SerialTLKey = Nil</code>이라 HTIF(호스트 통신 채널)가 없다. libgloss의
+  <code>htif_nano</code> printf는 <code>tohost</code>에 쓰고 <code>fromhost</code>를 폴링하는데,
+  받아줄 상대가 없으니 <b>영원히 멈춘다.</b> 그래서 UART(<code>0x64000000</code>)를 직접 두들기는
+  <code>kprintf</code>를 새로 썼다.</p>
+</div>
+
+<h3>왜 <code>%d</code>를 직접 구현했나</h3>
+<p>부트롬(<code>sdboot/kprintf.h</code>)에 이미 검증된 UART 코드가 있어서 <code>kputc</code>는 그대로
+가져왔다. 다만 부트롬의 포맷터는 <code>%x</code>/<code>%s</code>/<code>%c</code>만 지원하고
+<b><code>%d</code>가 없다</b> — duty 값을 16진수로 보게 된다. 그래서 포맷터만 새로 작성했다.</p>
+</section>
+
+
+<!-- ══════════ 2 ══════════ -->
+<section>
+<h2 class="sec"><span class="n">2</span>큰 그림 — 전원부터 프롬프트까지</h2>
+<p class="sec-lead">JTAG로 비트스트림을 올린 순간부터 <code>motor&gt;</code>가 뜨기까지 벌어지는 일.</p>
+
+<pre class="plain">① 부트롬 (2,776 B — <b>비트스트림 안에 구워져 있다</b>)
+     주소 0x10000 에서 실행 시작
+     SPI 컨트롤러(0x64001000)로 SD 섹터 34부터 1 MiB 읽기
+     → DRAM 0x80000000 에 복사  (약 20초)
+     → 0x80000000 으로 점프
+                  │
+                  ▼
+② head.S  ─────────────────────────── 여기서 우리 코드 시작
+     hart0 인지 확인 (아니면 park)
+     gp(전역 포인터) 설정
+     sp(스택) 설정
+     <b>FPU 켜기 (mstatus.FS)</b>
+     .bss 구간을 0으로 지우기
+     call main
+                  │
+                  ▼
+③ monitor.c 의 main()
+     uart_init()          UART 송수신 활성화
+     stop_all()           <b>부팅 직후 무조건 모터 정지</b>
+     PERIOD = 5000 설정   75MHz / 5000 = 15kHz PWM
+     배너 출력
+                  │
+                  ▼
+     ┌─────────────────────────────────┐
+     │  "motor> " 출력                  │
+     │  readline()   한 글자씩 모아 한 줄 │
+     │  handle()     첫 글자로 분기      │
+     └──────────────┬──────────────────┘
+                    └── 영원히 반복 (for(;;))</pre>
+
+<div class="note">
+  <span class="t">부트롬은 비트스트림 안에 있다</span>
+  <p><code>sd.c</code>를 고치면 <b>비트스트림을 다시 구워야 한다</b>(52분). SD 카드를 다시 굽는 것으로는
+  반영되지 않는다. 반대로 <code>monitor.c</code>만 고치면 SD만 다시 구우면 된다(수초).</p>
+</div>
+
+<h3>세 층의 저장 위치</h3>
+<table>
+  <tr><th style="width:8%">층</th><th style="width:26%">내용</th><th style="width:26%">위치</th><th style="width:12%">크기</th><th>다시 만드는 비용</th></tr>
+  <tr><td>1</td><td>회로 + 부트롬</td><td>FPGA 설정 메모리 (<code>.bit</code>)</td><td>27 MB</td><td><b>52분</b></td></tr>
+  <tr><td>2</td><td>내 프로그램</td><td>SD 카드 p1, 섹터 34~</td><td>8.5 KB</td><td><b>수초</b></td></tr>
+  <tr><td>3</td><td>실행 중인 코드</td><td>DRAM <code>0x80000000</code></td><td>—</td><td>부팅할 때마다 2층에서 복사</td></tr>
+</table>
+
+<h3>주소 지도 (생성된 DTS 기준)</h3>
+<pre class="plain">0x00000000  debug-controller     JTAG 디버그
+0x00001000  boot-address-reg
+0x00003000  error-device
+<b>0x00004000  motor                직접 설계한 모터 페리페럴</b>
+0x00010000  rom                  부트롬 2.7KB 가 사는 곳
+0x02000000  clint                타이머 / 소프트웨어 인터럽트
+0x02010000  cache-controller     L2
+0x0c000000  interrupt-controller PLIC
+<b>0x64000000  serial (uart0)       kprintf 가 쓰는 곳</b>
+0x64001000  spi                  부트롬이 SD 읽을 때 쓴 것
+0x80000000  memory (DDR4 2GB)    프로그램이 올라가는 곳</pre>
+
+<h3>모터 페리페럴 레지스터맵</h3>
+<p>base = <code>0x4000</code>, 채널 <span class="mono">c</span>는 <code>+ c × 0x20</code>.</p>
+<table>
+  <tr><th style="width:14%">오프셋</th><th style="width:16%">이름</th><th style="width:14%">ch0 주소</th><th style="width:14%">ch1 주소</th><th>의미</th></tr>
+  <tr><td><code>+0x00</code></td><td>CTRL</td><td><code>0x4000</code></td><td><code>0x4020</code></td><td>bit0 = enable, bit1 = direction</td></tr>
+  <tr><td><code>+0x04</code></td><td>DUTY</td><td><code>0x4004</code></td><td><code>0x4024</code></td><td>PWM HIGH 유지 클럭 수</td></tr>
+  <tr><td><code>+0x08</code></td><td>PERIOD</td><td><code>0x4008</code></td><td><code>0x4028</code></td><td>PWM 주기 (f = 75MHz / PERIOD)</td></tr>
+  <tr><td><code>+0x0C</code></td><td>COUNT</td><td><code>0x400C</code></td><td><code>0x402C</code></td><td>읽기 전용. PWM 카운터 (자유 주행)</td></tr>
+  <tr><td><code>+0x10</code></td><td>ENCPOS</td><td><code>0x4010</code></td><td><code>0x4030</code></td><td>엔코더 위치. <b>지금은 하네스에서 tie-off라 항상 0</b></td></tr>
+</table>
+</section>
+
+
+<!-- ══════════ 3 ══════════ -->
+<section>
+<h2 class="sec"><span class="n">3</span><code>monitor.c</code> 내부 구조</h2>
+<p class="sec-lead">C는 위에서 아래로 읽는다. 쓰는 쪽보다 정의가 먼저 나와야 하므로 순서에 의미가 있다.</p>
+
+<pre class="plain">┌─ 상수 / 매크로 ────────────  MOTOR_BASE, MREG, CTRL_EN, DEFAULT_PERIOD
+│
+├─ 시간 ──────────────────  rdmcycle()          CPU 사이클 카운터 읽기
+│                            delay_ms_abortable() 키 누르면 중단되는 지연
+│
+├─ 파싱 ──────────────────  skip_ws()           공백 건너뛰기
+│                            parse_addr()        <b>16진수</b> (r/w 주소용)
+│                            parse_num()         10진수 (0x 붙으면 16진수)
+│                            parse_ch()          채널 번호 + 범위 검사
+│
+├─ MMIO 안전장치 ──────────  mmio_map[14]        매핑된 영역 표
+│                            addr_region()       주소가 유효한가
+│                            print_mmio_map()
+│
+├─ <b>skew 측정 ← 이번에 추가</b>  axis_t             축 하나의 상태 (8 float)
+│                            pid_step()          PID 한 번
+│                            pid_work(n)         그걸 n번
+│                            cmd_skew()          측정 + 토글
+│
+├─ 명령 ──────────────────  stop_all(), show_status(), help(), cmd_sweep()
+│
+├─ 분기 ──────────────────  handle()            첫 글자로 switch
+│
+├─ 입력 ──────────────────  readline()          한 글자씩 모아 한 줄
+│
+└─ main() ────────────────  초기화 + 무한 루프</pre>
+
+<h3>명령 목록</h3>
+<table>
+  <tr><th style="width:24%">명령</th><th>하는 일</th></tr>
+  <tr><td><code>?</code></td><td>도움말</td></tr>
+  <tr><td><code>i</code></td><td>전 채널 상태 표 출력 (레지스터를 직접 읽어서 보여줌)</td></tr>
+  <tr><td><code>p &lt;val&gt;</code></td><td>모든 채널 PERIOD 설정</td></tr>
+  <tr><td><code>d &lt;ch&gt; &lt;val&gt;</code></td><td>DUTY 설정 — <b>켜지는 않는다</b></td></tr>
+  <tr><td><code>e &lt;ch&gt; &lt;dir&gt;</code></td><td>구동. CTRL에 <code>EN|DIR</code> 기록 <b>← 실제로 도는 명령</b></td></tr>
+  <tr><td><code>o [ch]</code></td><td>정지 (인자 없으면 전부)</td></tr>
+  <tr><td><code>s &lt;ch&gt; &lt;lo&gt; &lt;hi&gt; &lt;step&gt;</code></td><td>duty 스윕. 돌기 시작하면 아무 키</td></tr>
+  <tr><td><code>k [n]</code></td><td><b>skew 측정.</b> 가상 축 n개를 사이에 끼우고 측정 + 토글</td></tr>
+  <tr><td><code>m</code></td><td>매핑된 MMIO 영역 목록</td></tr>
+  <tr><td><code>r &lt;addr&gt;</code> / <code>w &lt;addr&gt; &lt;val&gt;</code></td><td>raw 32비트 읽기/쓰기. 주소는 <b>16진수</b>. 매핑 밖이면 거부</td></tr>
+  <tr><td><code>r!</code> / <code>w!</code></td><td>가드 무시하고 강제 실행</td></tr>
+</table>
+
+<h3>모든 것의 뿌리 — <code>MREG</code> 매크로</h3>
+<pre><span class="cmt">#define</span> MREG(ch, off) \
+    (*(<span class="kw">volatile</span> uint32_t *)(MOTOR_BASE + (<span class="kw">unsigned long</span>)(ch) * MOTOR_STRIDE + (off)))</pre>
+
+<p>전개하면 <b>그냥 주소 계산 + 역참조</b>다.</p>
+<table>
+  <tr><th style="width:34%">코드</th><th style="width:36%">계산</th><th>실제 주소</th></tr>
+  <tr><td><code>MREG(0, M_CTRL)</code></td><td>0x4000 + 0×0x20 + 0x00</td><td><code>0x4000</code></td></tr>
+  <tr><td><code>MREG(0, M_DUTY)</code></td><td>0x4000 + 0×0x20 + 0x04</td><td><code>0x4004</code></td></tr>
+  <tr><td><code>MREG(1, M_CTRL)</code></td><td>0x4000 + 1×0x20 + 0x00</td><td><code>0x4020</code></td></tr>
+  <tr><td><code>MREG(1, M_DUTY)</code></td><td>0x4000 + 1×0x20 + 0x04</td><td><code>0x4024</code></td></tr>
+</table>
+
+<p><code>=</code> <b>왼쪽에 놓으면 쓰기, 오른쪽에 놓으면 읽기</b>가 된다.</p>
+<pre>MREG(ch, M_DUTY) = <span class="num">5000</span>;   <span class="cmt">// 쓰기 — 기계어로는 sw 명령 하나</span>
+kprintf(<span class="str">"%u"</span>, MREG(c, M_DUTY)); <span class="cmt">// 읽기 — lw 명령 하나</span></pre>
+
+<div class="note">
+  <span class="t"><code>volatile</code>이 붙은 이유</span>
+  <p>없으면 컴파일러가 "같은 주소를 두 번 읽네, 두 번째는 생략하자"라고 최적화한다. 일반 메모리라면
+  맞는 판단이지만 <b>MMIO는 읽을 때마다 값이 다를 수 있다</b>(<code>COUNT</code>가 정확히 그렇다).
+  <code>volatile</code>은 "쓴 대로 정확히 읽고 써라"는 표시다.</p>
+</div>
+</section>
+
+
+<!-- ══════════ 4 ══════════ -->
+<section>
+<h2 class="sec"><span class="n">4</span>skew 측정 코드 — 한 줄씩</h2>
+<p class="sec-lead">순차 처리에서 채널 간 갱신 시점이 얼마나 벌어지는지 재는 코드.</p>
+
+<h3>측정하려는 것</h3>
+<pre class="plain">MREG(0, M_DUTY) = PERIOD;   ← ch0 ENA 핀이 LOW→HIGH   <b>로직 애널라이저 엣지 ①</b>
+pid_work(n);                ← 가상 축 n개의 PID 연산    <b>이 시간이 skew</b>
+MREG(1, M_DUTY) = PERIOD;   ← ch1 ENB 핀이 LOW→HIGH   <b>로직 애널라이저 엣지 ②</b>
+
+ENA(ch0) ______|‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾
+ENB(ch1) ________|‾‾‾‾‾‾‾‾‾‾‾‾‾‾‾
+              │←→│
+            이 간격 = skew</pre>
+
+<p><code>n</code>은 <b>"ch0와 ch1 사이에 낀 다른 축의 개수"</b>다. 실제 시스템에서 축이 10개라면
+ch0을 갱신하고 마지막 축을 갱신하기까지 8개 축의 계산이 끼어든다. 그것을 재현한 것이다.</p>
+
+<!-- 4-1 -->
+<h3>4-1. 축 하나를 표현하는 구조</h3>
+
+<div class="walk">
+  <div class="line"><span class="kw">typedef struct</span> {
+    <span class="kw">float</span> sp, cp, kp, ki, kd, i_prev, e_prev, out;
+} axis_t;</div>
+  <div class="exp">
+    <p><b><code>struct</code></b> = 여러 값을 하나로 묶는 문법. "축 하나에 대해 알아야 할 것 전부"를 한 덩어리로.</p>
+    <p><b><code>typedef</code></b> = 그 묶음에 <code>axis_t</code>라는 이름을 붙임. 이제 <code>axis_t a;</code>라고 쓸 수 있다.</p>
+  </div>
+</div>
+
+<table>
+  <tr><th style="width:16%">필드</th><th>의미</th></tr>
+  <tr><td><code>sp</code></td><td>setpoint — <b>목표값</b></td></tr>
+  <tr><td><code>cp</code></td><td>currentpoint — <b>현재값</b></td></tr>
+  <tr><td><code>kp ki kd</code></td><td>PID <b>게인</b> 3개</td></tr>
+  <tr><td><code>i_prev</code></td><td>지난번까지의 <b>적분 누적값</b></td></tr>
+  <tr><td><code>e_prev</code></td><td>지난번 <b>오차</b> (미분 계산용)</td></tr>
+  <tr><td><code>out</code></td><td>계산 결과 <b>출력</b></td></tr>
+</table>
+
+<div class="note">
+  <span class="t">8개 float = 256비트 — 우연이 아니다</span>
+  <p>VFPID 벡터 명령이 다루는 레이아웃(<code>tests/vfpid_4f.c</code>)과 <b>정확히 같다.</b>
+  액추에이터 하나가 8개 e32 원소로 벡터 레지스터 하나를 채운다. 나중에 스칼라 버전과 벡터 버전을
+  비교할 때 <b>같은 데이터 구조, 같은 연산</b>을 비교하게 되어 공정한 비교가 된다.</p>
+</div>
+
+<div class="walk">
+  <div class="line"><span class="cmt">#define</span> SKEW_NAXES 64
+<span class="cmt">#define</span> SKEW_DT    0.001f
+
+<span class="kw">static</span> axis_t skew_axes[SKEW_NAXES];</div>
+  <div class="exp">
+    <p><b><code>#define</code></b> = 이름표. 컴파일 전에 텍스트로 갈아끼워진다.</p>
+    <p><code>SKEW_DT 0.001f</code> = 제어 주기 1 ms (= 1 kHz). 끝의 <code>f</code>는 "이건 float다"라는
+    표시 — 없으면 double이 되어 연산이 달라진다.</p>
+    <p><b><code>static</code></b> = 이 파일 안에서만 쓴다. 배열이 함수 밖에 있으므로 스택이 아니라
+    <code>.bss</code>에 놓이고, <code>head.S</code>가 0으로 지워준다.</p>
+  </div>
+</div>
+
+<!-- 4-2 -->
+<h3>4-2. PID 한 스텝 — 계산의 핵심</h3>
+
+<div class="walk">
+  <div class="line"><span class="kw">static void</span> pid_step(axis_t *a)</div>
+  <div class="exp">
+    <p><b><code>axis_t *a</code></b> — 별표는 <b>포인터</b>. 구조체 전체(32바이트)를 복사해오는 대신
+    <b>주소만 받아서</b> 원본을 직접 고친다.</p>
+    <p>이후 <code>a-&gt;sp</code>는 <code>(*a).sp</code>의 축약형으로 <b>"a가 가리키는 구조체의 sp"</b>를 뜻한다.</p>
+  </div>
+</div>
+
+<div class="walk">
+  <div class="line"><span class="kw">float</span> e = a->sp - a->cp;</div>
+  <div class="exp"><p><b>오차.</b> 목표 100, 현재 30이면 <code>e = 70</code>. "얼마나 모자라나."</p></div>
+</div>
+
+<div class="walk">
+  <div class="line"><span class="kw">float</span> i = a->i_prev + e * SKEW_DT;</div>
+  <div class="exp"><p><b>적분항.</b> 오차에 시간(0.001초)을 곱해 계속 더해간다. 오차가 오래 남아 있으면
+  이 값이 커져서 밀어붙이는 힘이 세진다.</p></div>
+</div>
+
+<div class="walk">
+  <div class="line"><span class="kw">float</span> d = (e - a->e_prev) * (1.0f / SKEW_DT);</div>
+  <div class="exp">
+    <p><b>미분항.</b> 오차가 얼마나 빨리 변하는지 = (지금 오차 − 지난 오차) ÷ 시간.</p>
+    <p>나눗셈 대신 <code>× (1/0.001)</code>로 쓴 이유: <b>나눗셈은 곱셈보다 훨씬 느리다.</b>
+    <code>1.0f/SKEW_DT</code>는 컴파일 시점에 <code>1000.0f</code>로 계산되어 곱셈 한 번이 된다.</p>
+  </div>
+</div>
+
+<div class="walk">
+  <div class="line">a->out = a->kp * e + a->ki * i + a->kd * d;</div>
+  <div class="exp"><p><b>PID 본체.</b> 세 항에 각각 게인을 곱해서 더한다. 이것이 모터에 줄 값이다.
+  곱셈 4번, 덧셈/뺄셈 4번 — 전부 32비트 float.</p></div>
+</div>
+
+<div class="walk">
+  <div class="line">a->i_prev = i;
+a->e_prev = e;</div>
+  <div class="exp"><p><b>다음 스텝을 위해 상태 저장.</b> PID가 "과거를 기억하는" 제어기인 이유가 이 두 줄이다.</p></div>
+</div>
+
+<div class="walk">
+  <div class="line">a->cp += a->out * 0.0001f;</div>
+  <div class="exp">
+    <p><b>아주 단순한 플랜트(모터) 모델.</b> 출력을 주면 현재값이 조금 움직인다는 뜻.
+    <code>+=</code>는 <code>a-&gt;cp = a-&gt;cp + ...</code>의 축약.</p>
+  </div>
+</div>
+
+<div class="warn">
+  <span class="t">이 줄이 없으면 측정 자체가 무의미해진다</span>
+  <p><code>-O2</code>에서 컴파일러가 <b>"이 계산 결과를 아무도 안 쓰네?"</b>라고 판단하면 PID 루프를
+  통째로 지워버린다. 그러면 빈 루프 시간을 재는 셈이 된다.</p>
+  <p><code>cp</code>를 갱신하면 다음 스텝의 <b>입력</b>이 되므로 지울 수 없다. 그리고 의미상으로도
+  맞다 — 모터에 힘을 주면 위치가 변하는 것이 실제다.</p>
+  <p>호스트 테스트가 이것을 지킨다: <code>k 0</code>은 <code>sink=0</code>, <code>k 64</code>는
+  <code>sink≠0</code>이어야 통과.</p>
+</div>
+
+<!-- 4-3 -->
+<h3>4-3. n개 축을 반복</h3>
+
+<div class="walk">
+  <div class="line"><span class="kw">static void</span> pid_work(<span class="kw">unsigned long</span> n)
+{
+    <span class="kw">unsigned long</span> i;
+    <span class="kw">unsigned</span> idx = <span class="num">0</span>;
+
+    <span class="kw">for</span> (i = <span class="num">0</span>; i &lt; n; i++) {
+        pid_step(&amp;skew_axes[idx]);
+        <span class="kw">if</span> (++idx &gt;= SKEW_NAXES)
+            idx = <span class="num">0</span>;
+    }
+}</div>
+  <div class="exp">
+    <p><b><code>&amp;skew_axes[idx]</code></b> — <code>&amp;</code>는 "주소를 달라". 배열의 idx번째 원소의
+    <b>주소</b>를 넘긴다(<code>pid_step</code>이 포인터로 받으므로).</p>
+    <p><b><code>if (++idx &gt;= 64) idx = 0;</code></b> — 배열 끝에 닿으면 처음으로 돌아간다.
+    <b>배열은 64개지만 <code>n</code>은 몇만이어도 된다.</b> 축 수를 늘리는 대신 계산량을 늘려
+    skew를 확대하는 용도다.</p>
+    <p><code>++idx</code>는 "먼저 1 더하고 그 값을 쓴다"는 뜻.</p>
+  </div>
+</div>
+
+<!-- 4-4 -->
+<h3>4-4. <code>k</code> 명령 본체</h3>
+
+<div class="walk">
+  <div class="line"><span class="kw">static void</span> cmd_skew(<span class="kw">const char</span> *p)
+{
+    <span class="kw">unsigned long</span> n = <span class="num">0</span>;
+    uint64_t t0, t1, cyc;
+    <span class="kw">unsigned</span> r;</div>
+  <div class="exp">
+    <p><code>p</code> = 명령어에서 <code>k</code> 다음 부분의 문자열. <code>k 64</code>라면 <code>" 64"</code>.</p>
+    <p><b><code>uint64_t</code></b> = 64비트 정수. 사이클 카운터는 계속 올라가므로 32비트로는 부족하다.</p>
+  </div>
+</div>
+
+<div class="walk">
+  <div class="line"><span class="kw">if</span> (!parse_num(&amp;p, &amp;n))
+    n = <span class="num">0</span>;</div>
+  <div class="exp">
+    <p>숫자를 뽑아 <code>n</code>에 넣는다. <b><code>!</code>는 "아니면"</b> — 실패하면 0으로 둔다.
+    그래서 <code>k</code>만 쳐도 동작한다.</p>
+    <p><code>&amp;p</code>를 넘기는 이유: 함수가 <b><code>p</code> 자체를 전진시켜야</b> 하므로
+    포인터의 주소를 넘긴다.</p>
+  </div>
+</div>
+
+<div class="walk">
+  <div class="line">skew_axes_init();</div>
+  <div class="exp"><p>64개 축의 상태를 초기화. <b>매번 같은 조건에서 시작</b>해야 측정이 재현된다.</p></div>
+</div>
+
+<h4>측정 루프</h4>
+
+<div class="walk">
+  <div class="line">cyc = ~(uint64_t)<span class="num">0</span>;</div>
+  <div class="exp">
+    <p><b><code>~</code>는 비트 반전.</b> 0을 뒤집으면 전부 1 = <b>가능한 최대값</b>.
+    "최소값 찾기"를 할 때는 최대값에서 시작해야 무엇이든 그보다 작아서 갱신된다.</p>
+  </div>
+</div>
+
+<div class="walk">
+  <div class="line"><span class="kw">for</span> (r = <span class="num">0</span>; r &lt; <span class="num">8</span>; r++) {
+    t0 = rdmcycle();                    <span class="cmt">// ① 시작 시각</span>
+    MREG(<span class="num">0</span>, M_DUTY) = DEFAULT_PERIOD;   <span class="cmt">// ② ch0 PWM 켜기</span>
+    pid_work(n);                        <span class="cmt">// ③ 가상 축 n개 계산</span>
+    t1 = rdmcycle();                    <span class="cmt">// ④ 끝 시각</span>
+    MREG(<span class="num">1</span>, M_DUTY) = DEFAULT_PERIOD;   <span class="cmt">// ⑤ ch1 PWM 켜기</span>
+    <span class="kw">if</span> (t1 - t0 &lt; cyc)
+        cyc = t1 - t0;                  <span class="cmt">// 더 작으면 갱신</span>
+    MREG(<span class="num">0</span>, M_DUTY) = <span class="num">0</span>;
+    MREG(<span class="num">1</span>, M_DUTY) = <span class="num">0</span>;
+}</div>
+  <div class="exp">
+    <p><b><code>rdmcycle()</code></b> = CPU가 켜진 후 지난 클럭 수를 읽는다(<code>mcycle</code> CSR).
+    75 MHz이므로 1사이클 = 13.3 ns.</p>
+    <p><b><code>t1 - t0</code>가 곧 skew</b> — ch0을 켜고 ch1을 켤 때까지 걸린 시간.</p>
+    <p><b>8번 재서 최소값을 쓰는 이유:</b> 캐시 미스 같은 방해가 끼면 값이 튄다.
+    <b>최소값이 방해 없는 순수 경로에 가장 가깝다.</b> 평균은 이상치에 끌려가고, 최대값은 이상치 그 자체다.</p>
+  </div>
+</div>
+
+<h4>출력</h4>
+
+<div class="walk">
+  <div class="line">kprintf(<span class="str">"  axes=%lu  skew=%lu cyc"</span>, n, (<span class="kw">unsigned long</span>)cyc);
+kprintf(<span class="str">"  = %lu ns"</span>, (<span class="kw">unsigned long</span>)(cyc * <span class="num">1000000000</span>ULL / CPU_HZ));</div>
+  <div class="exp">
+    <p>사이클을 <b>나노초로 환산</b>: 사이클 × 10억 ÷ 75,000,000.</p>
+    <p><b><code>ULL</code></b> = "이건 아주 큰 정수다"라는 표시. 없으면 곱셈 도중에 넘칠 수 있다.</p>
+  </div>
+</div>
+
+<div class="walk">
+  <div class="line">kprintf(<span class="str">"  (%lu %% of 1kHz period)\r\n"</span>,
+        (<span class="kw">unsigned long</span>)(cyc * <span class="num">100</span>ULL * <span class="num">1000</span>ULL / CPU_HZ));</div>
+  <div class="exp">
+    <p><b>제어 주기(1 ms)의 몇 %인지.</b> 발표에서 가장 중요한 숫자다 — "14 µs는 1.4%다".</p>
+    <p><code>%%</code>는 퍼센트 기호 자체를 출력하는 방법(<code>%</code> 하나는 서식 시작이므로).</p>
+  </div>
+</div>
+
+<div class="walk">
+  <div class="line">kprintf(<span class="str">"  sink=%ld\r\n"</span>, (<span class="kw">long</span>)(skew_axes[<span class="num">0</span>].out * <span class="num">1000.0f</span>));</div>
+  <div class="exp">
+    <p>PID 결과를 출력한다. <b>이 값이 0이면 컴파일러가 계산을 지웠다는 뜻</b>이라 경보 역할을 한다.</p>
+    <p><code>kprintf</code>에 <code>%f</code>가 없어서 1000을 곱하고 정수로 변환해 찍는다.</p>
+  </div>
+</div>
+
+<h4>로직 애널라이저용 토글</h4>
+
+<div class="walk">
+  <div class="line"><span class="kw">for</span> (;;) {
+    MREG(<span class="num">0</span>, M_DUTY) = DEFAULT_PERIOD;   <span class="cmt">// ch0 ENA → HIGH  ← 엣지 ①</span>
+    pid_work(n);
+    MREG(<span class="num">1</span>, M_DUTY) = DEFAULT_PERIOD;   <span class="cmt">// ch1 ENB → HIGH  ← 엣지 ②</span>
+    <span class="kw">if</span> (delay_ms_abortable(<span class="num">40</span>))
+        <span class="kw">break</span>;
+    MREG(<span class="num">0</span>, M_DUTY) = <span class="num">0</span>;
+    MREG(<span class="num">1</span>, M_DUTY) = <span class="num">0</span>;
+    <span class="kw">if</span> (delay_ms_abortable(<span class="num">40</span>))
+        <span class="kw">break</span>;
+}</div>
+  <div class="exp">
+    <p><b><code>for (;;)</code></b> = 무한 루프. 조건이 비어 있으면 항상 참.</p>
+    <p><b>duty를 0 ↔ 최대로 흔드는 이유:</b> duty가 최대면 ENA가 <b>계속 HIGH</b>, 0이면
+    <b>계속 LOW</b>다. 그래서 "레지스터에 쓰는 순간"이 <b>깨끗한 엣지 하나</b>로 나타난다.
+    일반 PWM 파형이라면 엣지가 잔뜩 있어서 어느 것이 갱신 시점인지 구분할 수 없다.</p>
+    <p><code>delay_ms_abortable(40)</code> = 40 ms 기다리되 <b>키가 눌리면 1을 리턴</b>하고 즉시 나온다
+    → <code>break</code>로 루프 탈출.</p>
+  </div>
+</div>
+
+<div class="walk">
+  <div class="line"><span class="kw">for</span> (n = <span class="num">0</span>; n &lt; MOTOR_NCH; n++)
+    MREG(n, M_CTRL) = <span class="num">0</span>;
+kprintf(<span class="str">"  stopped.\r\n"</span>);</div>
+  <div class="exp"><p><b>끝나면 반드시 모터를 끈다.</b> 명령이 끝났는데 모터가 계속 도는 일이 없도록 하는 안전장치.</p></div>
+</div>
+</section>
+
+
+<!-- ══════════ 5 ══════════ -->
+<section>
+<h2 class="sec"><span class="n">5</span>설계 결정 — 왜 이렇게 만들었나</h2>
+
+<h3>왜 리눅스가 아니라 베어메탈인가</h3>
+<table>
+  <tr><th style="width:26%">항목</th><th style="width:34%">리눅스</th><th>베어메탈</th></tr>
+  <tr><td>부팅 시간</td><td>10분 (30 MiB 복사)</td><td><b>~20초</b> (1 MiB)</td></tr>
+  <tr><td>타이밍</td><td>스케줄러 지터 수십~수백 µs</td><td><b>CPU가 내 코드만 실행</b></td></tr>
+  <tr><td>MMIO 접근</td><td>드라이버 계층 필요</td><td>주소 직접 접근</td></tr>
+  <tr><td>printf</td><td>있음</td><td>직접 구현해야 함</td></tr>
+</table>
+
+<div class="note">
+  <span class="t">베어메탈은 선택이 아니라 전제였다</span>
+  <p>리눅스에서는 <b>스케줄러 지터가 우리가 재려는 값(14 µs)보다 크다.</b> 측정 자체가 성립하지 않는다.
+  베어메탈로 옮긴 것은 "다르게 해본 것"이 아니라 <b>µs 단위 시점을 측정하기 위한 필요조건</b>이었다.</p>
+</div>
+
+<h3>왜 FPU를 켰나</h3>
+<p>PID는 float 연산이다. 소프트플로트로 재면 사이클 수가 <b>실제 PID를 대표하지 못한다.</b>
+코어는 <code>rv64imafdc</code>로 FPU가 있지만, 리셋 직후에는 <code>mstatus.FS = Off</code>라
+FP 명령이 illegal instruction으로 트랩난다. 그래서 <code>head.S</code>에 두 줄을 넣었다.</p>
+
+<pre><span class="cmt">// 0x2000 = FS(bit 14:13) 를 Initial(01) 로</span>
+li   t0, 0x2000
+csrs mstatus, t0
+fscsr zero          <span class="cmt">// 라운딩 모드 = RNE, 예외 플래그 클리어</span></pre>
+
+<p>확인: 빌드된 바이너리에 하드웨어 FP 명령 17개, 소프트플로트 호출(<code>__mulsf3</code> 등) 0개.</p>
+
+<h3>왜 MMIO 가드를 넣었나</h3>
+<div class="warn">
+  <span class="t">2026-08-12 — 내가 만든 명령어로 보드를 멈춰먹었다</span>
+  <p><code>r 4008</code>을 쳤는데 <code>parse_num</code>이 <b>10진수</b>로 읽어
+  <code>4008 → 0xFA8</code>(매핑되지 않은 주소)이 되었다. TileLink 응답이 오지 않아
+  <b>CPU가 영구 정지</b>했고, 복구 방법은 비트스트림 재프로그램뿐이었다(14초).</p>
+  <p>도움말에 "may hang the bus" 경고가 <b>이미 있었다.</b> 그런데도 밟았다.
+  <b>경고는 사람에게 의존하고, 그것은 언젠가 실패한다.</b></p>
+</div>
+
+<table>
+  <tr><th style="width:30%">고친 것</th><th>내용</th></tr>
+  <tr><td><code>parse_addr</code> 신설</td><td><code>r</code>/<code>w</code> 주소는 <b>16진수 기본</b>. <code>r 4000 == r 0x4000</code></td></tr>
+  <tr><td><code>mmio_map[14]</code></td><td>DTS 기준 매핑 영역. 밖이거나 4바이트 미정렬이면 <b>역참조 전에 거부</b></td></tr>
+  <tr><td><code>r!</code> / <code>w!</code></td><td>강제 실행. <b>위험한 쪽이 타이핑을 더 하게</b> 둔다</td></tr>
+  <tr><td><code>m</code> 명령</td><td>매핑 영역 목록 출력</td></tr>
+</table>
+
+<h3>호스트 테스트 — 102 checks</h3>
+<p>SD를 굽고 부팅하는 사이클이 회당 약 2.5분이라, 파서·포맷터 버그를 실물에서 찾으면 손해가 크다.
+<b>복사본이 아니라 진짜 <code>monitor.c</code>/<code>uart.c</code>를 그대로 컴파일</b>한다.</p>
+
+<pre class="plain">-D_MOTOR_UART_H          진짜 uart.h 의 인클루드 가드를 미리 켜서 본문을 건너뜀
+-include fake_uart.h     대신 이 선언들을 사용. kputc 만 테스트가 가로챔
+-DMOTOR_BASE=...         MMIO 를 가짜 배열로 돌림</pre>
+
+<p>production 코드 수정은 두 줄뿐이다(<code>#ifndef MOTOR_BASE</code>, <code>rdmcycle</code>의
+<code>#ifdef __riscv</code>).</p>
+
+<h4>테스트가 실제로 잡은 버그</h4>
+<ul>
+  <li><b><code>%8d</code> 음수 버그</b> — <code>-  5</code>가 출력됐다(<code>  -5</code>여야 함).
+      상태 표의 <code>encpos</code>가 정확히 그 자리라 엔코더가 붙는 순간 터질 곳이었다.</li>
+  <li><b><code>%-9s</code> 미지원</b> — <code>kprintf</code>가 <code>-</code>(왼쪽 정렬) 플래그를
+      파싱하지 않아 서식 문자열이 그대로 출력됐다.</li>
+  <li><b>테스트 출력 버퍼링</b> — 잘못된 주소를 역참조해 segfault가 나면 버퍼에 남은 FAIL 메시지가
+      함께 날아가 원인이 보이지 않았다. <code>setvbuf(stdout, NULL, _IONBF, 0)</code> 추가.</li>
+</ul>
+
+<h4>호스트에서 검사할 수 없는 것</h4>
+<p><b>"축이 늘면 skew가 커진다"</b>는 호스트에서 확인할 수 없다. 호스트용 가짜
+<code>rdmcycle</code>이 <b>호출당 고정값</b>을 더하므로 실제 작업량을 반영하지 못한다.
+이것은 실물 보드에서 확인할 항목이다.</p>
+<p>같은 이유로 <b>"매핑된 주소를 읽을 수 있다"</b>도 명령 레벨에서는 검사할 수 없다 —
+호스트에서 <code>0x4000</code>을 역참조하면 segfault가 난다. 그래서
+<b>허용 경로는 <code>addr_region()</code> 직접 호출로, 거부 경로는 명령 레벨로</b> 나눠서 검사한다.</p>
+</section>
+
+
+<!-- ══════════ 6 ══════════ -->
+<section>
+<h2 class="sec"><span class="n">6</span>빌드하고 올리는 법</h2>
+
+<h3>빌드</h3>
+<pre class="plain">cd ~/chipyard &amp;&amp; source env.sh
+
+make -C software/motor-baremetal          <span class="cmt"># build/monitor.bin 생성</span>
+make -C software/motor-baremetal test     <span class="cmt"># 호스트 테스트 102개</span></pre>
+
+<h3>SD에 굽기</h3>
+<pre class="plain">sudo bash software/motor-baremetal/burn.sh</pre>
+<p class="small">p1(섹터 34)만 덮어쓴다. p2는 건드리지 않는다. 안전장치: root 확인 · 블록장치 확인 ·
+루트 디스크면 거부 · p1 시작섹터 34 확인 · 크기 확인 · <code>yes</code> 확인 · 기록 후 <code>cmp</code> 검증.</p>
+
+<h3>보드에 올리기</h3>
+<pre class="plain">vivado -mode batch -source fpga/program_motor.tcl</pre>
+<p class="small">비트스트림은 휘발성이라 전원을 끄면 사라진다. C 코드만 바꿨다면 SD만 다시 굽고
+CPU_RESET 버튼을 누르면 된다 — JTAG를 다시 할 필요가 없다.</p>
+
+<h3>시리얼 접속</h3>
+<pre class="plain">screen /dev/ttyUSB2 115200          <span class="cmt"># 나가기: Ctrl-A → K → y</span></pre>
+
+<div class="warn">
+  <span class="t">포트 번호는 고정이 아니다</span>
+  <p>랩 문서에는 <code>ttyUSB1</code>로 적혀 있으나 실제 FPGA 콘솔은 <b>CP2105의 인터페이스 01</b>
+  쪽이다. 연결 순서에 따라 번호가 바뀌므로 이렇게 찾는 것이 확실하다.</p>
+  <pre class="plain" style="margin-top:6px">for d in /dev/ttyUSB*; do
+  udevadm info -q property -n $d | grep -q "ID_USB_INTERFACE_NUM=01" &amp;&amp; echo $d
+done</pre>
+  <p><code>/dev/ttyUSB0</code>은 Digilent FT232H = <b>JTAG</b>이므로 콘솔이 아니다.</p>
+</div>
+
+<h3>첫 확인 순서</h3>
+<pre class="plain">motor&gt; i              <span class="cmt"># 상태 확인 (부팅 직후 en=0 이어야 정상)</span>
+motor&gt; k 0            <span class="cmt"># 순수 2채널 skew</span>
+motor&gt; k 64           <span class="cmt"># 축 64개를 사이에 끼움 → 값이 커져야 함</span>
+motor&gt; e 0 0          <span class="cmt"># ch0 정방향 구동</span>
+motor&gt; o              <span class="cmt"># 전부 정지</span></pre>
+
+<h3>로직 애널라이저 측정</h3>
+<table>
+  <tr><th style="width:8%">단계</th><th>할 일</th></tr>
+  <tr><td>1</td><td>프로브 3가닥: <b>ENA</b>(ch0), <b>ENB</b>(ch1), <b>GND</b>. J53(1.2 V)이 아니라 <b>L298N 쪽</b>(3.3 V)에 물린다</td></tr>
+  <tr><td>2</td><td>샘플레이트 <b>25 MS/s 이상</b> (14 µs를 충분히 잘게 쪼개기 위해)</td></tr>
+  <tr><td>3</td><td>트리거를 CH0 <b>상승 엣지</b>로 설정</td></tr>
+  <tr><td>4</td><td>보드에서 <code>k 0</code> 실행 → 캡처 → 두 상승 엣지 사이 커서로 시간차 측정</td></tr>
+  <tr><td>5</td><td><code>k 10</code>, <code>k 100</code>, <code>k 1000</code> 반복하며 간격이 벌어지는 것을 캡처</td></tr>
+</table>
+
+<div class="note">
+  <span class="t">GND를 반드시 연결할 것</span>
+  <p>로직 애널라이저도 "0 V가 어디인가"를 알아야 HIGH/LOW를 판단할 수 있다.
+  빠뜨리면 의미 없는 파형이 나온다. 모터 배선에서 공통 GND가 필요한 것과 같은 이유다.</p>
+</div>
+</section>
+
+</body>
+</html>

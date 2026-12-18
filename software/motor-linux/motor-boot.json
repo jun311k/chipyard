@@ -1,0 +1,8 @@
+{
+  "name": "motor-boot",
+  "base": "br-base.json",
+  "linux": {
+    "config": "linux-boot-kfrag",
+    "modules": {}
+  }
+}

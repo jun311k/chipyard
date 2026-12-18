@@ -187,6 +187,7 @@ lazy val saturn = (project in file("generators/saturn"))
   .dependsOn(rocketchip, shuttle)
   .settings(libraryDependencies ++= rocketLibDeps.value)
   .settings(commonSettings)
+  .settings(libraryDependencies += "edu.berkeley.cs" %% "chiseltest" % chiselTestVersion % Test)
 
 lazy val constellation = (project in file("generators/constellation"))
   .dependsOn(rocketchip)

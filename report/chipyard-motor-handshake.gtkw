@@ -1,0 +1,16 @@
+[*] Chipyard MotorRocketConfig - TileLink A-channel duty write
+[timestart] 488470600
+[size] 1420 430
+[pos] 40 40
+*-11 488476999
+[sst_width] 0
+[signals_width] 355
+[sst_expanded] 0
+@28
++{clk} motor.auto_clock_in_clock
++{valid} motor.auto_in_a_valid
++{ready} motor.auto_in_a_ready
+@22
++{address[14:0]} motor.auto_in_a_bits_address[14:0]
++{data[63:0]} motor.auto_in_a_bits_data[63:0]
++{duty[15:0]} motor.duty[15:0]

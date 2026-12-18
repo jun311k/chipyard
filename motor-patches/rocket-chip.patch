@@ -1,0 +1,99 @@
+diff --git a/src/main/scala/rocket/CSR.scala b/src/main/scala/rocket/CSR.scala
+index 407b1e988bea58b3ca8b290bcf08c554fef2cdd0..dc326e75c125f48f5d5555b784516c6e920c641c 100644
+--- a/src/main/scala/rocket/CSR.scala
++++ b/src/main/scala/rocket/CSR.scala
+@@ -590,8 +590,12 @@ class CSRFile(
+   val reg_mcountinhibit = RegInit(0.U((CSR.firstHPM + nPerfCounters).W))
+   io.inhibit_cycle := reg_mcountinhibit(0)
+   val reg_instret = WideCounter(64, io.retire, inhibit = reg_mcountinhibit(2))
++  // val reg_cycle = if (enableCommitLog) WideCounter(64, io.retire,     inhibit = reg_mcountinhibit(0))
++  //   else withClock(io.ungated_clock) { WideCounter(64, !io.csr_stall, inhibit = reg_mcountinhibit(0)) }
++  //Wonseok
+   val reg_cycle = if (enableCommitLog) WideCounter(64, io.retire,     inhibit = reg_mcountinhibit(0))
+-    else withClock(io.ungated_clock) { WideCounter(64, !io.csr_stall, inhibit = reg_mcountinhibit(0)) }
++  else withClock(io.ungated_clock) { WideCounter(64, 1.U, inhibit = false.B) }
++
+   val reg_hpmevent = io.counters.map(c => RegInit(0.U(xLen.W)))
+     (io.counters zip reg_hpmevent) foreach { case (c, e) => c.eventSel := e }
+   val reg_hpmcounter = io.counters.zipWithIndex.map { case (c, i) =>
+diff --git a/src/main/scala/rocket/RocketCore.scala b/src/main/scala/rocket/RocketCore.scala
+index 1491a4143e1062905f8297d9622285e506f8575a..dbe04abadb480b8e3171c32643d527f49d1a4241 100644
+--- a/src/main/scala/rocket/RocketCore.scala
++++ b/src/main/scala/rocket/RocketCore.scala
+@@ -17,8 +17,8 @@ case class RocketCoreParams(
+   pgLevels: Int = 3, // sv39 default
+   bootFreqHz: BigInt = 0,
+   useVM: Boolean = true,
+-  useUser: Boolean = false,
+-  useSupervisor: Boolean = false,
++  useUser: Boolean = true,
++  useSupervisor: Boolean = true,
+   useHypervisor: Boolean = false,
+   useDebug: Boolean = true,
+   useAtomics: Boolean = true,
+@@ -351,8 +351,9 @@ class Rocket(tile: RocketTile)(implicit p: Parameters) extends CoreModule()(p)
+     val v_decode = rocketParams.vector.get.decoder(p)
+     v_decode.io.inst := id_inst(0)
+     v_decode.io.vconfig := csr.io.vector.get.vconfig
+-    when (v_decode.io.legal) {
+-      id_ctrl.legal := !csr.io.vector.get.vconfig.vtype.vill
++    id_ctrl.vec := v_decode.io.vector
++    when (v_decode.io.legal ) {
++      id_ctrl.legal := true.B
+       id_ctrl.fp := v_decode.io.fp
+       id_ctrl.rocc := false.B
+       id_ctrl.branch := false.B
+@@ -382,7 +383,7 @@ class Rocket(tile: RocketTile)(implicit p: Parameters) extends CoreModule()(p)
+     (id_ctrl.mul || id_ctrl.div) && !csr.io.status.isa('m'-'a') ||
+     id_ctrl.amo && !csr.io.status.isa('a'-'a') ||
+     id_ctrl.fp && (csr.io.decode(0).fp_illegal || (io.fpu.illegal_rm && !id_ctrl.vec)) ||
+-    (id_ctrl.vec) && (csr.io.decode(0).vector_illegal || csr.io.vector.map(_.vconfig.vtype.vill).getOrElse(false.B)) ||
++    (id_ctrl.vec || id_set_vconfig) && csr.io.decode(0).vector_illegal ||
+     id_ctrl.dp && !csr.io.status.isa('d'-'a') ||
+     ibuf.io.inst(0).bits.rvc && !csr.io.status.isa('c'-'a') ||
+     id_raddr2_illegal && id_ctrl.rxs2 ||
+@@ -870,9 +871,9 @@ class Rocket(tile: RocketTile)(implicit p: Parameters) extends CoreModule()(p)
+     v.set_vstart.valid := wb_valid && wb_reg_set_vconfig
+     v.set_vstart.bits := 0.U
+   }
+-
++// Jun
+   io.vector.foreach { v =>
+-    when (v.wb.retire || v.wb.xcpt || wb_ctrl.vec) {
++    when (v.wb.retire || v.wb.xcpt || (wb_ctrl.vec && wb_reg_valid)) { // wb_reg_valid 추가
+       csr.io.pc := v.wb.pc
+       csr.io.retire := v.wb.retire
+       csr.io.inst(0) := v.wb.inst
+@@ -1112,9 +1113,18 @@ class Rocket(tile: RocketTile)(implicit p: Parameters) extends CoreModule()(p)
+       io.fpu.ll_resp_tag := v.resp.bits.rd
+     }
+   }
+-
++  //@@@@ Jun
++  val ex_vec_valid = WireInit(Bool(), false.B)
++  if (usingVector) {
++    val v_decode_ex = rocketParams.vector.get.decoder(p)
++    v_decode_ex.io.inst := ex_reg_inst
++    v_decode_ex.io.vconfig := csr.io.vector.get.vconfig
++    ex_vec_valid := v_decode_ex.io.legal
++  }
+   io.vector.foreach { v =>
+-    v.ex.valid := ex_reg_valid && (ex_ctrl.vec || rocketParams.vector.get.issueVConfig.B && ex_reg_set_vconfig) && !ctrl_killx
++    v.ex.valid := ex_reg_valid &&
++      (ex_ctrl.vec || rocketParams.vector.get.issueVConfig.B && ex_reg_set_vconfig) &&
++      !ctrl_killx && !ex_xcpt && ex_vec_valid
+     v.ex.inst := ex_reg_inst
+     v.ex.vconfig := csr.io.vector.get.vconfig
+     v.ex.vstart := Mux(mem_reg_valid && mem_ctrl.vec || wb_reg_valid && wb_ctrl.vec, 0.U, csr.io.vector.get.vstart)
+diff --git a/src/main/scala/rocket/VectorUnit.scala b/src/main/scala/rocket/VectorUnit.scala
+index 636c0f21332466ebf4529b8a7cf2d322e90c7c33..13306e14e978986cc4f298372dad9fddaa542c39 100644
+--- a/src/main/scala/rocket/VectorUnit.scala
++++ b/src/main/scala/rocket/VectorUnit.scala
+@@ -91,6 +91,7 @@ abstract class RocketVectorDecoder(implicit p: Parameters) extends CoreModule()(
+   val io = IO(new Bundle {
+     val inst = Input(UInt(32.W))
+     val vconfig = Input(new VConfig)
++    val vector = Output(Bool())
+     val legal = Output(Bool())
+     val fp = Output(Bool())
+     val read_rs1 = Output(Bool())

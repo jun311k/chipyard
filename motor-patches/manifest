@@ -1,0 +1,9 @@
+fpga/fpga-shells 2d36b0ab430fe3dc4cf378f378be21b925379110 fpga-shells.patch
+generators/ara 14e401b00dc924765b49d089b480bc4e5e917f12 ara.patch
+generators/gemmini 25809f78323a729ef76fb68f3cedd8a24da2942b gemmini.patch
+generators/gemmini/software/gemmini-rocc-tests 1a1a1c6bd60df6d7cae3d87aac96c8f406cae084 gemmini-rocc-tests.patch
+generators/rocket-chip 72690b07c0939a58670418b97e5442835b2049b5 rocket-chip.patch
+generators/saturn 1c801f15512b6deddb689418e33af804ef1cadc1 saturn.patch
+software/firemarshal 21119e5ce922ff9302f0bc9d2d7349c77f7ac064 firemarshal.patch
+software/firemarshal/boards/default/linux 67bc4513761f09952a5d5f5c899630ed91ce6442 linux.patch
+software/firemarshal/boards/default/distros/br/buildroot 2555f47788964d796c8a49e81ce1f5d63b9cb9ac buildroot.patch

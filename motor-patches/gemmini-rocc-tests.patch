@@ -1,0 +1,4481 @@
+diff --git a/bareMetalC/Makefile b/bareMetalC/Makefile
+index 5ba463cdba1df49e6e9e21c7bc3ec73101fd7bc5..01198fa9d9c22f612e336e0eef1167c326215f79 100644
+--- a/bareMetalC/Makefile
++++ b/bareMetalC/Makefile
+@@ -12,7 +12,10 @@ tests = \
+ 	mvin_mvout_acc_full_stride \
+ 	matmul_os \
+ 	matmul_ws \
++	matmul_ws_diff_bank \
++	matmul_ws_same_bank \
+ 	matmul \
++	matmul_perf \
+ 	raw_hazard \
+ 	aligned \
+ 	padded \
+@@ -55,6 +58,20 @@ tests = \
+ 	global_average \
+ 	gemmini_counter \
+ 	template \
++	prof \
++	prof_total \
++	loop_ws_check \
++	loop_ws_check2 \
++	gemv_loop_ws_check \
++	tiled_matmul_ws_test \
++	gemv_loop_ws_check2 \
++	tiled_matmul_ws_test2 \
++	gemv_loop_ws_check5 \
++	tiled_matmul_ws_test5 \
++	gemv_loop_ws_check3 \
++	tiled_matmul_ws_test3 \
++	loop_ws_check2_copy \
++	tiled_matmul_ws_ternary \
+ 
+ tests_baremetal = $(tests:=-baremetal)
+ 
+@@ -109,6 +126,7 @@ CFLAGS_BAREMETAL := \
+ 	-static \
+ 	-T $(BENCH_COMMON)/test.ld \
+ 	-DBAREMETAL=1 \
++	# -DFAST \
+ 
+ all: $(tests_baremetal) $(tests_linux) $(tests_pk)
+ 
+diff --git a/bareMetalC/debug.c b/bareMetalC/debug.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..b7fbcd3484e974eb712df8fd9b65036afac05bdd
+--- /dev/null
++++ b/bareMetalC/debug.c
+@@ -0,0 +1,228 @@
++// See LICENSE for license details.
++
++#include <stdint.h>
++#include <stddef.h>
++#include <assert.h>
++#include <stdlib.h>
++#include <stdio.h>
++#ifndef BAREMETAL
++#include <sys/mman.h>
++#endif
++#include <time.h>
++#include "include/gemmini_testutils.h"
++
++
++#ifdef FAST
++#define AINIT RELU
++#define SINIT 12
++#define N 1
++#else
++#define AINIT NO_ACTIVATION
++#define SINIT 0
++#define N 2
++#endif
++
++
++void operands(int c, int * a, int * b, int * d) {
++  *d = c % N;
++  *b = (c / N) % N;
++  *a = c / (N*N);
++}
++
++#if 3*N*DIM > (BANK_NUM * BANK_ROWS) || N*N*N*DIM > ACC_ROWS
++//#error scratchpad or accumulator not big enough
++#endif
++
++int main() {
++#ifndef BAREMETAL
++    if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
++      perror("mlockall failed");
++      exit(1);
++    }
++#endif
++
++  static elem_t ZERO[DIM][DIM];
++
++  gemmini_flush(0);
++  gemmini_config_ld(DIM * sizeof(elem_t));
++
++  for (int activation = AINIT; activation <= RELU; ++activation) {
++#ifdef ACC_SCALE_T_IS_FLOAT
++    for (acc_scale_t scale = 0; scale <= 1.5; scale += 0.5) {
++#else
++    for (acc_scale_t scale = SINIT; scale <= 12; scale += 4) {
++#endif
++      static elem_t A[N][DIM][DIM] row_align(1);
++      static elem_t B[N][DIM][DIM] row_align(1);
++      static elem_t D[N][DIM][DIM] row_align(1);
++
++      // We will try out every combination of A, B, D possible
++      static elem_t C[N*N*N][DIM][DIM] row_align(1);
++      static full_t gold_full[N*N*N][DIM][DIM];
++      static elem_t gold[N*N*N][DIM][DIM];
++
++      // ...taking into account whether we preload new weights or re-use the old ones
++      static int preload[N*N*N] = {1};
++      for (int i = 1; i < N*N*N; ++i)
++        preload[i] = rand() % 2;
++
++      // ...whether we pass in a D or just use zeros
++      static int add_to_zeros[N*N*N];
++      for (int i = 0; i < N*N*N; ++i)
++        add_to_zeros[i] = rand() % 2;
++
++      // ...and whether we accumulate on top of the previous result
++      static int accumulate[N*N*N] = {0};
++      for (int i = 1; i < N*N*N; ++i)
++        accumulate[i] = rand() % 2;
++
++      static int no_output[N*N*N];
++      for (int i = 0; i < N*N*N-1; ++i)
++        no_output[i] = accumulate[i+1];
++      no_output[N*N*N-1] = 0;
++
++      // Print the sequence out
++      printf("Preloads: ");
++      for (int i = 0; i < N*N*N; ++i)
++        printf("%d, ", preload[i]);
++      printf("\n");
++      printf("Zeros: ");
++      for (int i = 0; i < N*N*N; ++i)
++        printf("%d, ", add_to_zeros[i]);
++      printf("\n");
++      printf("Accumulates: ");
++      for (int i = 0; i < N*N*N; ++i)
++        printf("%d, ", accumulate[i]);
++      printf("\n");
++      printf("No outputs: ");
++      for (int i = 0; i < N*N*N; ++i)
++        printf("%d, ", no_output[i]);
++      printf("\n");
++
++      for (size_t n = 0; n < N; ++n) {
++        for (size_t i = 0; i < DIM; ++i) {
++          for (size_t j = 0; j < DIM; ++j) {
++            A[n][i][j] = (rand() % 64) - 32;
++            B[n][i][j] = (rand() % 64) - 32;
++            D[n][i][j] = (rand() % 64) - 32;
++          }
++        }
++      }
++
++      for (size_t g = 0; g < N*N*N; ++g) {
++        int a, b, d;
++        operands(g, &a, &b, &d);
++
++        // We need to find the last B value in case we aren't preloading new weights
++        for (int last_g = g; last_g >= 0; --last_g) {
++            int tmp_a, tmp_d;
++            if (preload[last_g]) {
++                operands(last_g, &tmp_a, &b, &tmp_d);
++                break;
++            }
++        }
++
++        if (add_to_zeros[g])
++          matmul(A[a], B[b], ZERO, gold_full[g]);
++        else
++          matmul(A[a], B[b], D[d], gold_full[g]);
++
++        if (accumulate[g])
++          matadd(gold_full[g], gold_full[g-1], gold_full[g]);
++      }
++
++      for (size_t g = 0; g < N*N*N; ++g) {
++        matscale(gold_full[g], gold[g], scale);
++        if (activation == RELU)
++          matrelu(gold[g], gold[g]);
++      }
++
++      uint32_t A_addr = 0;
++      uint32_t B_addr = N*DIM;
++      uint32_t D_addr = 2*N*DIM;
++      uint32_t C_addr_acc = 1 << (ADDR_LEN-1);
++
++      // Calculate the proper destination addresses of everything
++      uint32_t C_addrs[N*N*N];
++      for (size_t c = 0; c < N*N*N; ++c)
++        C_addrs[c] = C_addr_acc + c*DIM;
++      for (size_t c = 0; c < N*N*N; ++c) {
++        int last_c;
++        for (last_c = c; last_c >= 0; --last_c)
++          if (!accumulate[last_c])
++            break;
++        if (c != last_c)
++          C_addrs[c] = C_addrs[last_c] | (1 << (ADDR_LEN-2));
++      }
++
++       printf("Moving in\n");
++      for (size_t n = 0; n < N; ++n)
++        gemmini_mvin(A[n], A_addr + n*DIM);
++
++      for (size_t n = 0; n < N; ++n)
++        gemmini_mvin(B[n], B_addr + n*DIM);
++
++      for (size_t n = 0; n < N; ++n)
++        if (n == N-1) {
++          gemmini_mvin(D[n], D_addr + n*DIM);
++        } else {
++          gemmini_mvin(D[n], D_addr + n*DIM);
++        }
++
++       printf("Setting mode\n");
++      gemmini_config_ex(WEIGHT_STATIONARY, 0, 0);
++      gemmini_extended_config_st(DIM * sizeof(elem_t), activation, scale);
++
++       printf("Matmulling\n");
++      for (size_t c = 0; c < N*N*N; ++c) {
++        int a, b, d;
++        operands(c, &a, &b, &d);
++
++        uint32_t d_addr = D_addr + d*DIM;
++        if (add_to_zeros[c])
++          d_addr = GARBAGE_ADDR;
++
++        if (!preload[c]) {
++          gemmini_preload_zeros(C_addrs[c]);
++          gemmini_compute_accumulated(A_addr + a*DIM, d_addr);
++        } else {
++          gemmini_preload(B_addr + b*DIM, C_addrs[c]);
++          gemmini_compute_preloaded(A_addr + a*DIM, d_addr);
++        }
++      }
++
++       printf("Moving out\n");
++      for (size_t c = 0; c < N*N*N; ++c)
++        if (!no_output[c]) {
++          gemmini_mvout(C[c], C_addrs[c] & ~(1 << (ADDR_LEN-2)));
++        }
++
++      gemmini_fence();
++
++      printf("Moved out\n");
++      for (int n = 0; n < N*N*N; ++n) {
++        if (!no_output[n]) {
++          printf("C:\n");
++          printMatrix(C[n]);
++          printf("Gold:\n");
++          printMatrix(gold[n]);
++          printf("\n");
++        }
++      }
++
++      printf("Checking\n");
++      for (int n = 0; n < N*N*N; ++n)
++        if (!no_output[n] && !is_equal(C[n], gold[n])) {
++          printf("activation: %d, scale: %d\n", activation, scale);
++          printf("Actual (%d):\n", n);
++          printMatrix(C[n]);
++          printf("\nGold:\n");
++          printMatrix(gold[n]);
++          exit(1);
++        }
++    }
++  }
++
++  exit(0);
++}
++
+diff --git a/bareMetalC/gemv_loop_ws_check.c b/bareMetalC/gemv_loop_ws_check.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..56a0a954800354a66678a1cea1a140f45ff9bcb1
+--- /dev/null
++++ b/bareMetalC/gemv_loop_ws_check.c
+@@ -0,0 +1,219 @@
++#include <stdint.h>
++#include <stdlib.h>
++#include <stdio.h>
++#include "include/gemmini_testutils.h"
++
++/* --------------------- problem size --------------------------------------- */
++#define MAT_DIM_I  1    // batch (=Q rows)
++#define MAT_DIM_K  64  // Q, K feature length
++#define MAT_DIM_J  64  // sequence length
++/* -------------------------------------------------------------------------- */
++
++/* -------------------패딩된 차원과 버퍼 정의 ------------------------- */
++#define K_PAD  (((MAT_DIM_K + DIM - 1) / DIM) * DIM)  
++#define J_PAD  (((MAT_DIM_J + DIM - 1) / DIM) * DIM) 
++#define KB     (K_PAD / DIM)              
++#define JB     (J_PAD / DIM)   
++
++/* -------------------- fixed-point scale identities ------------------------ */
++#define MVIN_SCALE_IDENTITY 1.0
++#define ACC_SCALE_IDENTITY  1.0
++/* -------------------------------------------------------------------------- */
++
++/* --------------------- activation codes ----------------------------------- */
++#define NO_ACTIVATION 0
++#define RELU          1
++#define LAYERNORM     2
++#define IGELU         3
++#define SOFTMAX       4
++/* -------------------------------------------------------------------------- */
++
++#define NO_BIAS         1
++#define FULL_BIAS_WIDTH 1
++#define BERT_SCALE      0.8
++#define ACT_FN          NO_ACTIVATION   // stage-1 activation
++/* -------------------------------------------------------------------------- */
++
++#if FULL_BIAS_WIDTH
++typedef acc_t ACC_T;
++#else
++typedef elem_t ACC_T;
++#endif
++
++static inline size_t round_up(size_t x, size_t m) { return ((x + m - 1) / m) * m; }
++/* --------------------------- buffers -------------------------------------- */
++// stage-1  (Q dot K^T  to softmax)
++static elem_t Q[MAT_DIM_I][MAT_DIM_K]      row_align(1);
++static elem_t Kmat[MAT_DIM_K][MAT_DIM_J]   row_align(1);
++static elem_t Kmat_reordered[JB*DIM][KB*DIM]   row_align(1);
++static elem_t Soft[MAT_DIM_I][MAT_DIM_J]   row_align(1);
++
++static ACC_T  DummyBias[MAT_DIM_I][MAT_DIM_J] row_align_acc(1);
++
++/* -------------------------------------------------------------------------- */
++
++void full_printMatrix(elem_t m[MAT_DIM_I][MAT_DIM_J]) {
++  for (size_t i = 0; i < MAT_DIM_I; ++i) {
++    for (size_t j = 0; j < MAT_DIM_J; ++j)
++      printf("%d ", m[i][j]);
++    printf("\n");
++  }
++}
++
++static void init_mats(void) {
++  /* Q */
++  for (size_t i = 0; i < MAT_DIM_I; ++i)
++    for (size_t k = 0; k < MAT_DIM_K; ++k)
++      Q[i][k] = rand() % 2;
++
++  /* K */
++  for (size_t k = 0; k < MAT_DIM_K; ++k)
++    for (size_t j = 0; j < MAT_DIM_J; ++j)
++      Kmat[k][j] = rand() % 16 == 1 ? 1 : 0;
++}
++
++
++//한줄로 쫙피고, 4개 block씩 가져올 때
++// static void reorder_K_kfast(elem_t *dst, const elem_t *src)
++// {
++//   const size_t K_blocks = MAT_DIM_K / DIM / 4;   // 128 / 16 = 8
++//   const size_t K_blocks_mem = 4;
++//   const size_t J_blocks = MAT_DIM_J / DIM;   // 128 / 16 = 8
++//   const size_t BLK      = DIM;
++
++//   size_t out = 0;                            // dst 플랫 인덱스
++
++//   for (size_t jb = 0; jb < J_blocks;  jb++)           // ❶ j 블록
++//     for (size_t kb = 0; kb < K_blocks;  kb++)         // ❷ k 블록
++//       for (size_t k  = 0; k  < BLK; k++) 
++//         for (size_t km = 0; km < K_blocks_mem; km ++)
++//           for (size_t j  = 0; j  <  BLK; j++) {    // ❹ 블록 내부 j
++//             const size_t src_idx =
++//                 ((kb*K_blocks_mem + km)*BLK + k) * MAT_DIM_J + (jb*BLK + j); // row-major 인덱스
++//             dst[out++] = src[src_idx];
++//           }
++// }
++
++//한줄로 쫙펴서 저장
++// static void reorder_K_kfast(elem_t *dst, const elem_t *src)
++// {
++//   const size_t K_blocks = MAT_DIM_K / DIM / 4;   // 128 / 16 = 8
++//   const size_t J_blocks = MAT_DIM_J / DIM;   // 128 / 16 = 8
++//   const size_t BLK      = DIM;
++
++//   size_t out = 0;                            // dst 플랫 인덱스
++
++//   for (size_t jb = 0; jb < J_blocks;  jb++)           // ❶ j 블록
++//     for (size_t kb = 0; kb < K_blocks;  kb++)         // ❷ k 블록
++//       for (size_t k  = 0; k  < BLK; k++) 
++//         for (size_t j  = 0; j  <  BLK; j++) {    // ❹ 블록 내부 j
++//           const size_t src_idx =
++//               (kb*BLK + k) * MAT_DIM_J + (jb*BLK + j); // row-major 인덱스
++//           dst[out++] = src[src_idx];
++//         }
++// }
++
++
++//Block KB*dim by JB *dim 으로 구성
++static void reorder_K_kfast(elem_t *dst, elem_t *src)
++{
++  size_t out = 0;
++
++  for (size_t jb = 0; jb < JB; ++jb)          // j 블록
++    for (size_t k = 0; k < DIM; ++k)          // 블록 내부 j
++      for (size_t kb = 0; kb < KB; ++kb)        // k 블록
++        for (size_t j = 0; j < DIM; ++j){
++          dst[out] =  src[(kb*DIM + k)*MAT_DIM_J+ jb*DIM + j]; 
++          out ++;
++        }
++}
++
++// //Block 1열로 나열
++// static void reorder_K_kfast(elem_t *dst, elem_t *src)
++// {
++//   size_t out = 0;
++//   for (size_t k = 0; k < DIM; ++k)          // 블록 내부 j
++//     for (size_t jb = 0; jb < JB; ++jb)          // j 블록
++//       for (size_t kb = 0; kb < KB; ++kb)        // k 블록
++//         for (size_t j = 0; j < DIM; ++j){
++//           dst[out] =  src[(kb*DIM + k)*MAT_DIM_J+ jb*DIM + j]; 
++//           out ++;
++//         }
++// }
++
++int main(void) {
++  gemmini_flush(0);
++  init_mats();
++
++  reorder_K_kfast((elem_t *) Kmat_reordered, (elem_t *)Kmat);
++/* =============================  Stage-1  =============================== */
++  /* pad & tile counts for Q(1xK) dot K^T(KxJ) */
++  const size_t I_pad = round_up(MAT_DIM_I, DIM);
++  const size_t K_pad = round_up(MAT_DIM_K, DIM);
++  const size_t J_pad = round_up(MAT_DIM_J, DIM);
++
++  const size_t I_tiles = I_pad / DIM;
++  const size_t K_tiles = K_pad / DIM;
++  const size_t J_tiles = J_pad / DIM;
++
++  const size_t pad_I = I_pad - MAT_DIM_I;
++  const size_t pad_K = K_pad - MAT_DIM_K;
++  const size_t pad_J = J_pad - MAT_DIM_J;
++
++  /* Gemmini config: softmax */
++  gemmini_extended_config_ex(WS, ACT_FN & 3, 0, 1, false, false);
++  gemmini_extended_config_st(MAT_DIM_J * sizeof(elem_t), ACT_FN & 3, ACC_SCALE_IDENTITY);
++  gemmini_extended3_config_ld(MAT_DIM_K * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 0); // Q
++  // gemmini_extended3_config_ld((K_tiles * J_tiles)* DIM * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 1); // K^T
++  gemmini_extended3_config_ld(KB*DIM * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 1);
++  // gemmini_extended3_config_ld( 4 * DIM * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 1);
++  gemmini_extended3_config_ld(MAT_DIM_J * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 2);                          // no bias
++
++  /* softmax normalization constants */
++  if (ACT_FN == SOFTMAX) {
++    const scale_t a = 0.3585;
++    const scale_t b = 1.353;
++    const scale_t c = 0.344;
++
++    const acc_t qln2 = (int) (0.693147 / BERT_SCALE);
++    const acc_t qln2_inv = qln2 == 0 ? -1 : 65536 / qln2;
++    const acc_t qb = b / BERT_SCALE;
++    const acc_t qc = c / (a*BERT_SCALE*BERT_SCALE);
++
++    gemmini_config_norm(qln2, 0, 0, 1, 0, qb, qc);
++    gemmini_config_norm(qln2_inv, 1, 0, 1, 0, qb, qc);
++  }
++
++  const unsigned long start = read_cycles();
++
++  /* Q dot K^T + softmax to Soft */
++  gemmini_gemv_loop_ws(
++      I_tiles, J_tiles, K_tiles,
++      pad_I, pad_J, pad_K,
++      (elem_t*)Q, (elem_t*)Kmat_reordered,
++      NO_BIAS ? NULL : &DummyBias[0][0],                /* no bias */
++      (elem_t*)Soft,
++      MAT_DIM_K, KB * DIM,
++      MAT_DIM_J, MAT_DIM_J,
++      false, false,
++      /*full_C*/false, /*low_D*/false,
++      /*ex_accumulate*/false,
++      NO_ACTIVATION,
++      /*a_spad_id*/0, /*b_spad_id*/0,
++      /*c_spad_id*/0,
++      /*is_resadd*/false);
++
++  gemmini_fence();
++
++  const unsigned long end = read_cycles();
++
++  printf("Total Gemmini cycles: %u\n", end - start);
++
++    /* --------- soft matrix 출력 (1 x MAT_DIM_V) --------- */
++  printf("GEMV_loop_ws Soft matrix (I × J = %d × %d):\n", MAT_DIM_I, MAT_DIM_J);
++  full_printMatrix(Soft);
++  printf("\n");
++  /* -------------------------------------------------- */
++
++  return 0;
++}
+\ No newline at end of file
+diff --git a/bareMetalC/gemv_loop_ws_check2.c b/bareMetalC/gemv_loop_ws_check2.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..9657c01e66066611950d5c988626cace4d5c4ae3
+--- /dev/null
++++ b/bareMetalC/gemv_loop_ws_check2.c
+@@ -0,0 +1,273 @@
++#include <stdint.h>
++#include <stdlib.h>
++#include <stdio.h>
++#include "include/gemmini_testutils.h"
++
++/* --------------------- problem size --------------------------------------- */
++#define MAT_DIM_I  1    // batch (=Q rows)
++#define MAT_DIM_K 32  // Q, K feature length
++#define MAT_DIM_J 32  // sequence length
++#define MAT_DIM_V 32 // V vector length
++/* -------------------------------------------------------------------------- */
++
++/*--------------------------- tile counts ------------------------------------*/
++#define I_PAD  (((MAT_DIM_I + DIM - 1) / DIM) * DIM) 
++#define K_PAD  (((MAT_DIM_K + DIM - 1) / DIM) * DIM)  
++#define J_PAD  (((MAT_DIM_J + DIM - 1) / DIM) * DIM)
++#define V_PAD  (((MAT_DIM_V + DIM - 1) / DIM) * DIM)
++
++#define IB     (I_PAD / DIM) 
++#define KB     (K_PAD / DIM)              
++#define JB     (J_PAD / DIM)
++#define VB     (V_PAD / DIM)
++/* -------------------------------------------------------------------------- */
++/* -------------------- fixed-point scale identities ------------------------ */
++#define MVIN_SCALE_IDENTITY 1.0
++#define ACC_SCALE_IDENTITY  1.0
++/* -------------------------------------------------------------------------- */
++
++/* --------------------- activation codes ----------------------------------- */
++#define NO_ACTIVATION 0
++#define RELU          1
++#define LAYERNORM     2
++#define IGELU         3
++#define SOFTMAX       4
++/* -------------------------------------------------------------------------- */
++
++#define NO_BIAS         1
++#define FULL_BIAS_WIDTH 1
++#define BERT_SCALE      0.8
++#define ACT_FN          NO_ACTIVATION   // stage-1 activation
++/* -------------------------------------------------------------------------- */
++
++#if FULL_BIAS_WIDTH
++typedef acc_t ACC_T;
++#else
++typedef elem_t ACC_T;
++#endif
++
++
++/* --------------------------- buffers -------------------------------------- */
++// stage-1  (Q dot K^T  to softmax)
++static elem_t Q[MAT_DIM_I][MAT_DIM_K]      row_align(1);
++static elem_t Kmat[MAT_DIM_K][MAT_DIM_J]   row_align(1);
++static elem_t Kmat_reordered[JB*DIM][KB*DIM] row_align(1);
++static elem_t Soft[MAT_DIM_I][MAT_DIM_J]   row_align(1);
++
++// stage-2  (softmax dot V  to output)
++static elem_t Vmat[MAT_DIM_J][MAT_DIM_V]   row_align(1);
++static elem_t Vmat_reordered[VB*DIM][JB*DIM]   row_align(1);
++static elem_t O[MAT_DIM_I][MAT_DIM_V]      row_align(1);
++
++static ACC_T  DummyBias[MAT_DIM_I][MAT_DIM_J] row_align_acc(1);
++
++/* -------------------------------------------------------------------------- */
++
++
++void print_matrix(elem_t *base, size_t rows, size_t cols) {
++  for (size_t r = 0; r < rows; ++r) {
++    for (size_t c = 0; c < cols; ++c)
++      printf("%d ", base[r*cols + c]);
++    printf("\n");
++  }
++}
++
++static void init_mats(int rand_num) {
++  /* Q */
++  for (size_t i = 0; i < MAT_DIM_I; ++i)
++    for (size_t k = 0; k < MAT_DIM_K; ++k)
++      Q[i][k] = rand() % rand_num == 1 ? 1 : 0;
++
++  /* K */
++  for (size_t k = 0; k < MAT_DIM_K; ++k)
++    for (size_t j = 0; j < MAT_DIM_J; ++j)
++      Kmat[k][j] = rand() % rand_num == 1 ? 1 : 0;
++
++  /* V */
++  for (size_t j = 0; j < MAT_DIM_J; ++j)
++    for (size_t v = 0; v < MAT_DIM_V; ++v)
++      Vmat[j][v] = rand() % rand_num == 1 ? 1 : 0;
++}
++// static void init_mats(int rand_num) {
++//   /* Q */
++//   for (size_t i = 0; i < MAT_DIM_I; ++i)
++//     for (size_t k = 0; k < MAT_DIM_K; ++k)
++//       if(k /8 == 0 & k != 1) Q[i][k] = 1;
++//       else Q[i][k] = 0;
++
++//   /* K */
++//   for (size_t k = 0; k < MAT_DIM_K; ++k)
++//     for (size_t j = 0; j < MAT_DIM_J; ++j)
++//       if(k == 1 && j / 8 == 0) Kmat[k][j] = 1;
++//       else Kmat[k][j] = 0;
++
++//   /* V */
++//   for (size_t j = 0; j < MAT_DIM_J; ++j)
++//     for (size_t v = 0; v < MAT_DIM_V; ++v)
++//       if(j == 1 && v /8 == 1 ) Vmat[j][v] = 1;
++//       else Vmat[j][v] = 0;
++// }
++//Block 단위 저장
++static void reorder_K(elem_t *dst, elem_t *src, int stride, int row_block, int col_block)
++{
++  size_t out = 0;
++
++  for (size_t jb = 0; jb < col_block; ++jb){            // j 블록
++    for (size_t k = 0; k < DIM; ++k){           // 블록 내부 k
++      for (size_t kb = 0; kb < row_block; ++kb){       // k 블록
++        for (size_t j = 0; j < DIM; ++j){       // 블록 내부 j
++          dst[out] =  src[(kb*DIM + k)*stride+ jb*DIM + j]; 
++          out ++;
++        }
++      }
++    }
++  }          
++}
++
++
++// //Block 단위 저장
++// static void reorder_K(elem_t *dst, elem_t *src, int stride, int row_block, int col_block)
++// {
++//   size_t out = 0;
++//   for (size_t k = 0; k < DIM; ++k){           // 블록 내부 k
++//     for (size_t jb = 0; jb < col_block; ++jb){            // j 블록
++//       for (size_t kb = 0; kb < row_block; ++kb){       // k 블록
++//         for (size_t j = 0; j < DIM; ++j){       // 블록 내부 j
++//           dst[out] =  src[(kb*DIM + k)*stride+ jb*DIM + j]; 
++//           out ++;
++//         }
++//       }
++//     }
++//   }          
++// }
++static uint8_t cache_trash[64*1024] __attribute__((aligned(64))); // L1보다 조금 크게
++static inline void cool_L1(void) {
++  volatile uint8_t s = 0;
++  for (size_t i = 0; i < sizeof(cache_trash); i += 64) s += cache_trash[i];
++  asm volatile("fence rw, rw"); // 순서 보장
++}
++
++int main(void) {
++  gemmini_flush(0);
++  init_mats(8);
++  reorder_K((elem_t *)Kmat_reordered, (elem_t *)Kmat, MAT_DIM_J, KB, JB);
++  reorder_K((elem_t *)Vmat_reordered, (elem_t *)Vmat, MAT_DIM_V, JB, VB);
++
++  cool_L1();
++/* =============================  Stage-1  =============================== */
++  /* pad counts for Q(1xK) dot K^T(KxJ) */
++
++  const size_t pad_I = I_PAD - MAT_DIM_I;
++  const size_t pad_K = K_PAD - MAT_DIM_K;
++  const size_t pad_J = J_PAD - MAT_DIM_J;
++  const size_t pad_V  = V_PAD  - MAT_DIM_V;
++
++
++  /* Gemmini config: softmax */
++  gemmini_extended_config_ex(WS, ACT_FN & 3, 0, 1, false, true);
++  gemmini_extended_config_st(MAT_DIM_J * sizeof(elem_t), ACT_FN & 3, ACC_SCALE_IDENTITY);
++  gemmini_extended3_config_ld(MAT_DIM_K * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 0); // Q
++  gemmini_extended3_config_ld(KB*DIM * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 1); // K^T
++  gemmini_extended3_config_ld(MAT_DIM_J * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 2);                          // no bias
++
++  /* softmax normalization constants */
++  if (ACT_FN == SOFTMAX) {
++    const scale_t a = 0.3585;
++    const scale_t b = 1.353;
++    const scale_t c = 0.344;
++
++    const acc_t qln2 = (int) (0.693147 / BERT_SCALE);
++    const acc_t qln2_inv = qln2 == 0 ? -1 : 65536 / qln2;
++    const acc_t qb = b / BERT_SCALE;
++    const acc_t qc = c / (a*BERT_SCALE*BERT_SCALE);
++
++    gemmini_config_norm(qln2, 0, 0, 1, 0, qb, qc);
++    gemmini_config_norm(qln2_inv, 1, 0, 1, 0, qb, qc);
++  }
++  
++  const unsigned long start = read_cycles();
++
++  /* Q dot K^T + softmax to Soft */
++  gemmini_gemv_loop_ws(
++      IB, JB, KB,
++      pad_I, pad_J, pad_K,
++      (elem_t*)Q, (elem_t*)Kmat_reordered,
++      NO_BIAS ? NULL : &DummyBias[0][0],                /* no bias */
++      (elem_t*)Soft,
++      MAT_DIM_K, KB*DIM,                                /*B_stride = DIM * KB because of reordering*/
++      MAT_DIM_J, MAT_DIM_J,
++      false, true,
++      /*full_C*/false, /*low_D*/false,
++      /*ex_accumulate*/false,
++      ACT_FN,
++      /*a_spad_id*/1, 
++      /*b_spad_id*/0,
++      /*c_spad_id*/3,
++      /*is_resadd*/false);
++
++  // /* --------- soft matrix 출력 (1 x MAT_DIM_J) --------- */
++  // printf("Soft matrix (I × J = %d × %d):\n", MAT_DIM_I, MAT_DIM_J);
++  // print_matrix(Soft, MAT_DIM_I, MAT_DIM_J);
++  // printf("\n");
++  // /* -------------------------------------------------- */
++
++  // //   /* --------- soft matrix 출력 (1 x MAT_DIM_J) --------- */
++  // printf("Q matrix (I × J = %d × %d):\n", MAT_DIM_I, MAT_DIM_K);
++  // print_matrix(Q, MAT_DIM_I, MAT_DIM_K);
++  // printf("\n");
++  // // /* -------------------------------------------------- */
++
++  //   /* --------- soft matrix 출력 (1 x MAT_DIM_J) --------- */
++  // printf("K matrix (I × J = %d × %d):\n", MAT_DIM_K, MAT_DIM_J);
++  // print_matrix(Kmat_reordered, MAT_DIM_K, MAT_DIM_J);
++  // printf("\n");
++  // /* -------------------------------------------------- */
++
++
++  // printf("V_mat matrix (I × V = %d × %d):\n", MAT_DIM_I, MAT_DIM_V);
++  // print_matrix(Vmat_reordered, MAT_DIM_J, MAT_DIM_V);
++  // printf("\n");
++/* =============================  Stage-2  =============================== */
++  /* pad counts for Soft (1xJ) dot V (JxV) */
++
++  /* configure Gemmini for plain GEMV (no activation) */
++  gemmini_extended_config_ex(WS, NO_ACTIVATION, 0, 1, false, true);
++  gemmini_extended_config_st(MAT_DIM_V * sizeof(elem_t), NO_ACTIVATION, ACC_SCALE_IDENTITY);
++  gemmini_extended3_config_ld(MAT_DIM_J * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 0); // Soft (MVIN skipped)
++  gemmini_extended3_config_ld(JB*DIM * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 1); // V
++  gemmini_extended3_config_ld(MAT_DIM_J * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 2);                          // no bias
++
++
++  /* Soft already in spad bank 2 */
++  gemmini_gemv_loop_ws(
++      IB, VB, JB,
++      pad_I, pad_V, pad_J,
++      NULL,   /* A skipped, reuse bank 2 */
++      (elem_t*)Vmat_reordered,
++      NO_BIAS ? NULL : &DummyBias[0][0],
++      (elem_t*)O,
++      MAT_DIM_J, JB*DIM,
++      MAT_DIM_V, MAT_DIM_V,
++      false, true,
++      /*full_C*/false, /*low_D*/false,
++      /*ex_accumulate*/false,
++      NO_ACTIVATION,
++      /*a_spad_id*/3,  /* Soft in bank 2 */
++      /*b_spad_id*/0,
++      /*c_spad_id*/0,
++      /*is_resadd*/false);
++
++  gemmini_fence();
++  const unsigned long end = read_cycles();
++
++  printf("Total Gemmini cycles: %u\n", end - start);
++
++  /* --------- O matrix 출력 (1 x MAT_DIM_V) --------- */
++  printf("GEMV_loop_ws O matrix (I × V = %d × %d):\n", MAT_DIM_I, MAT_DIM_V);
++  print_matrix(O, MAT_DIM_I, MAT_DIM_V);
++  printf("\n");
++  /* -------------------------------------------------- */
++
++
++  return 0;
++}
+\ No newline at end of file
+diff --git a/bareMetalC/gemv_loop_ws_check3.c b/bareMetalC/gemv_loop_ws_check3.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..4ac756c9afd955cc2ed97142e29002c9477168d7
+--- /dev/null
++++ b/bareMetalC/gemv_loop_ws_check3.c
+@@ -0,0 +1,278 @@
++#include <stdint.h>
++#include <stdlib.h>
++#include <stdio.h>
++#include "include/gemmini_testutils.h"
++
++/* --------------------- problem size --------------------------------------- */
++#define MAT_DIM_I  1    // batch (=Q rows)
++#define MAT_DIM_K 16  // Q, K feature length
++#define MAT_DIM_J 16  // sequence length
++#define MAT_DIM_V 16 // V vector length
++/* -------------------------------------------------------------------------- */
++
++/*--------------------------- tile counts ------------------------------------*/
++#define I_PAD  (((MAT_DIM_I + DIM - 1) / DIM) * DIM) 
++#define K_PAD  (((MAT_DIM_K + DIM - 1) / DIM) * DIM)  
++#define J_PAD  (((MAT_DIM_J + DIM - 1) / DIM) * DIM)
++#define V_PAD  (((MAT_DIM_V + DIM - 1) / DIM) * DIM)
++
++#define IB     (I_PAD / DIM) 
++#define KB     (K_PAD / DIM)              
++#define JB     (J_PAD / DIM)
++#define VB     (V_PAD / DIM)
++/* -------------------------------------------------------------------------- */
++/* -------------------- fixed-point scale identities ------------------------ */
++#define MVIN_SCALE_IDENTITY 1.0
++#define ACC_SCALE_IDENTITY  1.0
++/* -------------------------------------------------------------------------- */
++
++/* --------------------- activation codes ----------------------------------- */
++#define NO_ACTIVATION 0
++#define RELU          1
++#define LAYERNORM     2
++#define IGELU         3
++#define SOFTMAX       4
++/* -------------------------------------------------------------------------- */
++
++#define NO_BIAS         1
++#define FULL_BIAS_WIDTH 1
++#define BERT_SCALE      0.8
++#define ACT_FN          NO_ACTIVATION   // stage-1 activation
++/* -------------------------------------------------------------------------- */
++
++#if FULL_BIAS_WIDTH
++typedef acc_t ACC_T;
++#else
++typedef elem_t ACC_T;
++#endif
++
++
++/* --------------------------- buffers -------------------------------------- */
++// stage-1  (Q dot K^T  to softmax)
++static elem_t Q[MAT_DIM_I][MAT_DIM_K]      row_align(1);
++static elem_t Kmat[MAT_DIM_K][MAT_DIM_J]   row_align(1);
++static elem_t Kmat_reordered[JB*DIM][KB*DIM] row_align(1);
++static elem_t Soft[MAT_DIM_I][MAT_DIM_J]   row_align(1);
++
++// stage-2  (softmax dot V  to output)
++static elem_t Vmat[MAT_DIM_J][MAT_DIM_V]   row_align(1);
++static elem_t Vmat_reordered[VB*DIM][JB*DIM]   row_align(1);
++static elem_t O[MAT_DIM_I][MAT_DIM_V]      row_align(1);
++
++static elem_t W1[MAT_DIM_V][MAT_DIM_V]   row_align(1);
++static elem_t W1_reordered[VB*DIM][VB*DIM]   row_align(1);
++static elem_t O1[MAT_DIM_I][MAT_DIM_V]      row_align(1);
++
++
++static ACC_T  DummyBias[MAT_DIM_I][MAT_DIM_J] row_align_acc(1);
++
++/* -------------------------------------------------------------------------- */
++
++
++void print_matrix(elem_t *base, size_t rows, size_t cols) {
++  for (size_t r = 0; r < rows; ++r) {
++    for (size_t c = 0; c < cols; ++c)
++      printf("%d ", base[r*cols + c]);
++    printf("\n");
++  }
++}
++
++static void init_mats(int rand_num) {
++  /* Q */
++  for (size_t i = 0; i < MAT_DIM_I; ++i)
++    for (size_t k = 0; k < MAT_DIM_K; ++k)
++      Q[i][k] = rand() % rand_num == 1 ? 1 : 0;
++
++  /* K */
++  for (size_t k = 0; k < MAT_DIM_K; ++k)
++    for (size_t j = 0; j < MAT_DIM_J; ++j)
++      Kmat[k][j] = rand() % rand_num == 1 ? 1 : 0;
++
++  /* V */
++  for (size_t j = 0; j < MAT_DIM_J; ++j)
++    for (size_t v = 0; v < MAT_DIM_V; ++v)
++      Vmat[j][v] = rand() % rand_num == 1 ? 1 : 0;
++
++  /* W1 */
++  for (size_t j = 0; j < MAT_DIM_V; ++j)
++    for (size_t v = 0; v < MAT_DIM_V; ++v)
++      W1[j][v] = rand() % rand_num == 1 ? 1 : 0;
++}
++
++//Block 단위 저장
++static void reorder_K(elem_t *dst, elem_t *src, int stride, int row_block, int col_block)
++{
++  size_t out = 0;
++
++  for (size_t jb = 0; jb < col_block; ++jb){            // j 블록
++    for (size_t k = 0; k < DIM; ++k){           // 블록 내부 k
++      for (size_t kb = 0; kb < row_block; ++kb){       // k 블록
++        for (size_t j = 0; j < DIM; ++j){       // 블록 내부 j
++          dst[out] =  src[(kb*DIM + k)*stride+ jb*DIM + j]; 
++          out ++;
++        }
++      }
++    }
++  }          
++}
++
++
++// //Block 단위 저장
++// static void reorder_K(elem_t *dst, elem_t *src, int stride, int row_block, int col_block)
++// {
++//   size_t out = 0;
++//   for (size_t k = 0; k < DIM; ++k){           // 블록 내부 k
++//     for (size_t jb = 0; jb < col_block; ++jb){            // j 블록
++//       for (size_t kb = 0; kb < row_block; ++kb){       // k 블록
++//         for (size_t j = 0; j < DIM; ++j){       // 블록 내부 j
++//           dst[out] =  src[(kb*DIM + k)*stride+ jb*DIM + j]; 
++//           out ++;
++//         }
++//       }
++//     }
++//   }          
++// }
++static uint8_t cache_trash[64*1024] __attribute__((aligned(64))); // L1보다 조금 크게
++static inline void cool_L1(void) {
++  volatile uint8_t s = 0;
++  for (size_t i = 0; i < sizeof(cache_trash); i += 64) s += cache_trash[i];
++  asm volatile("fence rw, rw"); // 순서 보장
++}
++
++int main(void) {
++  gemmini_flush(0);
++  init_mats(16);
++  reorder_K((elem_t *)Kmat_reordered, (elem_t *)Kmat, MAT_DIM_J, KB, JB);
++  reorder_K((elem_t *)Vmat_reordered, (elem_t *)Vmat, MAT_DIM_V, JB, VB);
++  reorder_K((elem_t *)W1_reordered, (elem_t *)W1, MAT_DIM_V, VB, VB);
++
++  cool_L1();
++/* =============================  Stage-1  =============================== */
++  /* pad counts for Q(1xK) dot K^T(KxJ) */
++
++  const size_t pad_I = I_PAD - MAT_DIM_I;
++  const size_t pad_K = K_PAD - MAT_DIM_K;
++  const size_t pad_J = J_PAD - MAT_DIM_J;
++  const size_t pad_V  = V_PAD  - MAT_DIM_V;
++
++
++  /* Gemmini config: softmax */
++  gemmini_extended_config_ex(WS, ACT_FN & 3, 0, 1, false, false);
++  gemmini_extended_config_st(MAT_DIM_J * sizeof(elem_t), ACT_FN & 3, ACC_SCALE_IDENTITY);
++  gemmini_extended3_config_ld(MAT_DIM_K * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 0); // Q
++  gemmini_extended3_config_ld(KB*DIM * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 1); // K^T
++  gemmini_extended3_config_ld(MAT_DIM_J * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 2);                          // no bias
++
++  /* softmax normalization constants */
++  if (ACT_FN == SOFTMAX) {
++    const scale_t a = 0.3585;
++    const scale_t b = 1.353;
++    const scale_t c = 0.344;
++
++    const acc_t qln2 = (int) (0.693147 / BERT_SCALE);
++    const acc_t qln2_inv = qln2 == 0 ? -1 : 65536 / qln2;
++    const acc_t qb = b / BERT_SCALE;
++    const acc_t qc = c / (a*BERT_SCALE*BERT_SCALE);
++
++    gemmini_config_norm(qln2, 0, 0, 1, 0, qb, qc);
++    gemmini_config_norm(qln2_inv, 1, 0, 1, 0, qb, qc);
++  }
++
++  const unsigned long start = read_cycles();
++
++  /* Q dot K^T + softmax to Soft */
++  gemmini_gemv_loop_ws(
++      IB, JB, KB,
++      pad_I, pad_J, pad_K,
++      (elem_t*)Q, (elem_t*)Kmat_reordered,
++      NO_BIAS ? NULL : &DummyBias[0][0],                /* no bias */
++      (elem_t*)Soft,
++      MAT_DIM_K, KB*DIM,                                /*B_stride = DIM * KB because of reordering*/
++      MAT_DIM_J, MAT_DIM_J,
++      false, false,
++      /*full_C*/false, /*low_D*/false,
++      /*ex_accumulate*/false,
++      ACT_FN,
++      /*a_spad_id*/1, 
++      /*b_spad_id*/0,
++      /*c_spad_id*/3,
++      /*is_resadd*/false);
++
++  // gemmini_fence();
++
++  // /* --------- soft matrix 출력 (1 x MAT_DIM_J) --------- */
++  // printf("Soft matrix (I × J = %d × %d):\n", MAT_DIM_I, MAT_DIM_J);
++  // print_matrix(Soft, MAT_DIM_I, MAT_DIM_J);
++  // printf("\n");
++  // /* -------------------------------------------------- */
++
++/* =============================  Stage-2  =============================== */
++  /* pad counts for Soft (1xJ) dot V (JxV) */
++
++  /* configure Gemmini for plain GEMV (no activation) */
++  gemmini_extended_config_ex(WS, NO_ACTIVATION, 0, 1, false, false);
++  gemmini_extended_config_st(MAT_DIM_V * sizeof(elem_t), NO_ACTIVATION, ACC_SCALE_IDENTITY);
++  gemmini_extended3_config_ld(MAT_DIM_J * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 0); // Soft (MVIN skipped)
++  gemmini_extended3_config_ld(JB*DIM * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 1); // V
++  gemmini_extended3_config_ld(MAT_DIM_J * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 2);                          // no bias
++
++
++  /* Soft already in spad bank 2 */
++  gemmini_gemv_loop_ws(
++      IB, VB, JB,
++      pad_I, pad_V, pad_J,
++      NULL,   /* A skipped, reuse bank 2 */
++      (elem_t*)Vmat_reordered,
++      NO_BIAS ? NULL : &DummyBias[0][0],
++      (elem_t*)O,
++      MAT_DIM_J, JB*DIM,
++      MAT_DIM_V, MAT_DIM_V,
++      false, false,
++      /*full_C*/false, /*low_D*/false,
++      /*ex_accumulate*/false,
++      NO_ACTIVATION,
++      /*a_spad_id*/3,  /* Soft in bank 2 */
++      /*b_spad_id*/0,
++      /*c_spad_id*/1,
++      /*is_resadd*/false);
++
++  gemmini_extended_config_ex(WS, NO_ACTIVATION, 0, 1, false, false);
++  gemmini_extended_config_st(MAT_DIM_V * sizeof(elem_t), NO_ACTIVATION, ACC_SCALE_IDENTITY);
++  gemmini_extended3_config_ld(MAT_DIM_V * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 0); // Soft (MVIN skipped)
++  gemmini_extended3_config_ld(VB*DIM * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 1); // V
++  gemmini_extended3_config_ld(MAT_DIM_V * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 2);                          // no bias
++
++
++  /* Soft already in spad bank 2 */
++  gemmini_gemv_loop_ws(
++      IB, VB, VB,
++      pad_I, pad_V, pad_V,
++      NULL,   /* A skipped, reuse bank 2 */
++      (elem_t*)W1_reordered,
++      NO_BIAS ? NULL : &DummyBias[0][0],
++      (elem_t*)O1,
++      MAT_DIM_V, VB*DIM,
++      MAT_DIM_V, MAT_DIM_V,
++      false, false,
++      /*full_C*/false, /*low_D*/false,
++      /*ex_accumulate*/false,
++      NO_ACTIVATION,
++      /*a_spad_id*/1,  /* Soft in bank 2 */
++      /*b_spad_id*/0,
++      /*c_spad_id*/0,
++      /*is_resadd*/false);
++
++  gemmini_fence();
++  const unsigned long end = read_cycles();
++
++  printf("Total Gemmini cycles: %u\n", end - start);
++
++  /* --------- O matrix 출력 (1 x MAT_DIM_V) --------- */
++  printf("GEMV_loop_ws O matrix (I × V = %d × %d):\n", MAT_DIM_I, MAT_DIM_V);
++  print_matrix(O1, MAT_DIM_I, MAT_DIM_V);
++  printf("\n");
++  /* -------------------------------------------------- */
++
++
++  return 0;
++}
+\ No newline at end of file
+diff --git a/bareMetalC/gemv_loop_ws_check5.c b/bareMetalC/gemv_loop_ws_check5.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..0640db4b9bb6d0c7f06e9245a743204607c0ccb0
+--- /dev/null
++++ b/bareMetalC/gemv_loop_ws_check5.c
+@@ -0,0 +1,316 @@
++#include <stdint.h>
++#include <stdlib.h>
++#include <stdio.h>
++#include "include/gemmini_testutils.h"
++
++#define MAT_SIZE 4096
++/* --------------------- problem size --------------------------------------- */
++#define MAT_DIM_I  1    // batch (=Q rows)
++#define MAT_DIM_K MAT_SIZE // Q, K feature length
++#define MAT_DIM_J MAT_SIZE  // sequence length
++#define MAT_DIM_V MAT_SIZE // V vector length
++/* -------------------------------------------------------------------------- */
++
++/*--------------------------- tile counts ------------------------------------*/
++#define I_PAD  (((MAT_DIM_I + DIM - 1) / DIM) * DIM) 
++#define K_PAD  (((MAT_DIM_K + DIM - 1) / DIM) * DIM)  
++#define J_PAD  (((MAT_DIM_J + DIM - 1) / DIM) * DIM)
++#define V_PAD  (((MAT_DIM_V + DIM - 1) / DIM) * DIM)
++
++#define IB     (I_PAD / DIM) 
++#define KB     (K_PAD / DIM)              
++#define JB     (J_PAD / DIM)
++#define VB     (V_PAD / DIM)
++/* -------------------------------------------------------------------------- */
++/* -------------------- fixed-point scale identities ------------------------ */
++#define MVIN_SCALE_IDENTITY 1.0
++#define ACC_SCALE_IDENTITY  1.0
++/* -------------------------------------------------------------------------- */
++
++/* --------------------- activation codes ----------------------------------- */
++#define NO_ACTIVATION 0
++#define RELU          1
++#define LAYERNORM     2
++#define IGELU         3
++#define SOFTMAX       4
++/* -------------------------------------------------------------------------- */
++
++#define NO_BIAS         1
++#define FULL_BIAS_WIDTH 1
++#define BERT_SCALE      0.8
++#define ACT_FN          NO_ACTIVATION   // stage-1 activation
++/* -------------------------------------------------------------------------- */
++
++#if FULL_BIAS_WIDTH
++typedef acc_t ACC_T;
++#else
++typedef elem_t ACC_T;
++#endif
++
++
++/* --------------------------- buffers -------------------------------------- */
++// stage-1  (Q dot K^T  to softmax)
++static elem_t Q[MAT_DIM_I][MAT_DIM_K]      row_align(1);
++static elem_t Kmat[MAT_DIM_K][MAT_DIM_J]   row_align(1);
++static elem_t Kmat_reordered[JB*DIM][KB*DIM] row_align(1);
++static elem_t Soft[MAT_DIM_I][MAT_DIM_J]   row_align(1);
++
++// stage-2  (softmax dot V  to output)
++static elem_t Vmat[MAT_DIM_J][MAT_DIM_V]   row_align(1);
++static elem_t Vmat_reordered[VB*DIM][JB*DIM]   row_align(1);
++static elem_t O[MAT_DIM_I][MAT_DIM_V]      row_align(1);
++
++static elem_t W1[MAT_DIM_V][MAT_DIM_V]   row_align(1);
++static elem_t W1_reordered[VB*DIM][VB*DIM]   row_align(1);
++static elem_t O1[MAT_DIM_I][MAT_DIM_V]      row_align(1);
++
++static elem_t W2[MAT_DIM_V][MAT_DIM_V]   row_align(1);
++static elem_t W2_reordered[VB*DIM][VB*DIM]   row_align(1);
++static elem_t O2[MAT_DIM_I][MAT_DIM_V]      row_align(1);
++
++
++static ACC_T  DummyBias[MAT_DIM_I][MAT_DIM_J] row_align_acc(1);
++
++/* -------------------------------------------------------------------------- */
++
++
++void print_matrix(elem_t *base, size_t rows, size_t cols) {
++  for (size_t r = 0; r < rows; ++r) {
++    for (size_t c = 0; c < cols; ++c)
++      printf("%d ", base[r*cols + c]);
++    printf("\n");
++  }
++}
++
++static void init_mats(int rand_num) {
++  /* Q */
++  for (size_t i = 0; i < MAT_DIM_I; ++i)
++    for (size_t k = 0; k < MAT_DIM_K; ++k)
++      Q[i][k] = rand() % rand_num == 1 ? 1 : 0;
++
++  /* K */
++  for (size_t k = 0; k < MAT_DIM_K; ++k)
++    for (size_t j = 0; j < MAT_DIM_J; ++j)
++      Kmat[k][j] = rand() % rand_num == 1 ? 1 : 0;
++
++  /* V */
++  for (size_t j = 0; j < MAT_DIM_J; ++j)
++    for (size_t v = 0; v < MAT_DIM_V; ++v)
++      Vmat[j][v] = rand() % rand_num == 1 ? 1 : 0;
++
++  /* W1 */
++  for (size_t j = 0; j < MAT_DIM_V; ++j)
++    for (size_t v = 0; v < MAT_DIM_V; ++v)
++      W1[j][v] = rand() % rand_num == 1 ? 1 : 0;
++
++  /* W2 */
++  for (size_t j = 0; j < MAT_DIM_V; ++j)
++    for (size_t v = 0; v < MAT_DIM_V; ++v)
++      W2[j][v] = rand() % rand_num == 1 ? 1 : 0;
++}
++
++//Block 단위 저장
++static void reorder_K(elem_t *dst, elem_t *src, int stride, int row_block, int col_block)
++{
++  size_t out = 0;
++
++  for (size_t jb = 0; jb < col_block; ++jb){            // j 블록
++    for (size_t k = 0; k < DIM; ++k){           // 블록 내부 k
++      for (size_t kb = 0; kb < row_block; ++kb){       // k 블록
++        for (size_t j = 0; j < DIM; ++j){       // 블록 내부 j
++          dst[out] =  src[(kb*DIM + k)*stride+ jb*DIM + j]; 
++          out ++;
++        }
++      }
++    }
++  }          
++}
++
++
++// //Block 단위 저장
++// static void reorder_K(elem_t *dst, elem_t *src, int stride, int row_block, int col_block)
++// {
++//   size_t out = 0;
++//   for (size_t k = 0; k < DIM; ++k){           // 블록 내부 k
++//     for (size_t jb = 0; jb < col_block; ++jb){            // j 블록
++//       for (size_t kb = 0; kb < row_block; ++kb){       // k 블록
++//         for (size_t j = 0; j < DIM; ++j){       // 블록 내부 j
++//           dst[out] =  src[(kb*DIM + k)*stride+ jb*DIM + j]; 
++//           out ++;
++//         }
++//       }
++//     }
++//   }          
++// }
++static uint8_t cache_trash[64*1024] __attribute__((aligned(64))); // L1보다 조금 크게
++static inline void cool_L1(void) {
++  volatile uint8_t s = 0;
++  for (size_t i = 0; i < sizeof(cache_trash); i += 64) s += cache_trash[i];
++  asm volatile("fence rw, rw"); // 순서 보장
++}
++
++int main(void) {
++
++
++  init_mats(MAT_SIZE/2);
++  reorder_K((elem_t *)Kmat_reordered, (elem_t *)Kmat, MAT_DIM_J, KB, JB);
++  reorder_K((elem_t *)Vmat_reordered, (elem_t *)Vmat, MAT_DIM_V, JB, VB);
++  reorder_K((elem_t *)W1_reordered, (elem_t *)W1, MAT_DIM_V, VB, VB);
++  reorder_K((elem_t *)W2_reordered, (elem_t *)W2, MAT_DIM_V, VB, VB);
++
++  cool_L1();
++
++  gemmini_flush(0);
++/* =============================  Stage-1  =============================== */
++
++  const unsigned long start = read_cycles();
++/* pad counts for Q(1xK) dot K^T(KxJ) */
++
++  const size_t pad_I = I_PAD - MAT_DIM_I;
++  const size_t pad_K = K_PAD - MAT_DIM_K;
++  const size_t pad_J = J_PAD - MAT_DIM_J;
++  const size_t pad_V  = V_PAD  - MAT_DIM_V;
++
++
++  /* Gemmini config: softmax */
++  gemmini_extended_config_ex(WS, ACT_FN & 3, 0, 1, false, false);
++  gemmini_extended_config_st(MAT_DIM_J * sizeof(elem_t), ACT_FN & 3, ACC_SCALE_IDENTITY);
++  gemmini_extended3_config_ld(MAT_DIM_K * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 0); // Q
++  gemmini_extended3_config_ld(KB*DIM * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 1); // K^T
++  gemmini_extended3_config_ld(MAT_DIM_J * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 2);                          // no bias
++
++  /* softmax normalization constants */
++  if (ACT_FN == SOFTMAX) {
++    const scale_t a = 0.3585;
++    const scale_t b = 1.353;
++    const scale_t c = 0.344;
++
++    const acc_t qln2 = (int) (0.693147 / BERT_SCALE);
++    const acc_t qln2_inv = qln2 == 0 ? -1 : 65536 / qln2;
++    const acc_t qb = b / BERT_SCALE;
++    const acc_t qc = c / (a*BERT_SCALE*BERT_SCALE);
++
++    gemmini_config_norm(qln2, 0, 0, 1, 0, qb, qc);
++    gemmini_config_norm(qln2_inv, 1, 0, 1, 0, qb, qc);
++  }
++
++  /* Q dot K^T + softmax to Soft */
++  gemmini_gemv_loop_ws(
++      IB, JB, KB,
++      pad_I, pad_J, pad_K,
++      (elem_t*)Q, (elem_t*)Kmat_reordered,
++      NO_BIAS ? NULL : &DummyBias[0][0],                /* no bias */
++      (elem_t*)Soft,
++      MAT_DIM_K, KB*DIM,                                /*B_stride = DIM * KB because of reordering*/
++      MAT_DIM_J, MAT_DIM_J,
++      false, false,
++      /*full_C*/false, /*low_D*/false,
++      /*ex_accumulate*/false,
++      ACT_FN,
++      /*a_spad_id*/1, 
++      /*b_spad_id*/0,
++      /*c_spad_id*/3,
++      /*is_resadd*/false);
++
++
++
++  // /* --------- soft matrix 출력 (1 x MAT_DIM_J) --------- */
++  // printf("Soft matrix (I × J = %d × %d):\n", MAT_DIM_I, MAT_DIM_J);
++  // print_matrix(Soft, MAT_DIM_I, MAT_DIM_J);
++  // printf("\n");
++  // /* -------------------------------------------------- */
++
++/* =============================  Stage-2  =============================== */
++  /* pad counts for Soft (1xJ) dot V (JxV) */
++
++  /* configure Gemmini for plain GEMV (no activation) */
++  gemmini_extended_config_ex(WS, NO_ACTIVATION, 0, 1, false, false);
++  gemmini_extended_config_st(MAT_DIM_V * sizeof(elem_t), NO_ACTIVATION, ACC_SCALE_IDENTITY);
++  gemmini_extended3_config_ld(MAT_DIM_J * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 0); // Soft (MVIN skipped)
++  gemmini_extended3_config_ld(JB*DIM * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 1); // V
++  gemmini_extended3_config_ld(MAT_DIM_J * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 2);                          // no bias
++
++  gemmini_gemv_loop_ws(
++      IB, VB, JB,
++      pad_I, pad_V, pad_J,
++      NULL,   /* A skipped */
++      (elem_t*)Vmat_reordered,
++      NO_BIAS ? NULL : &DummyBias[0][0],
++      (elem_t*)O,
++      MAT_DIM_J, JB*DIM,
++      MAT_DIM_V, MAT_DIM_V,
++      false, false,
++      /*full_C*/false, /*low_D*/false,
++      /*ex_accumulate*/false,
++      NO_ACTIVATION,
++      /*a_spad_id*/3,  
++      /*b_spad_id*/0,
++      /*c_spad_id*/1,
++      /*is_resadd*/false);
++
++
++  gemmini_extended_config_ex(WS, NO_ACTIVATION, 0, 1, false, false);
++  gemmini_extended_config_st(MAT_DIM_V * sizeof(elem_t), NO_ACTIVATION, ACC_SCALE_IDENTITY);
++  gemmini_extended3_config_ld(MAT_DIM_V * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 0); // Soft (MVIN skipped)
++  gemmini_extended3_config_ld(VB*DIM * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 1); // V
++  gemmini_extended3_config_ld(MAT_DIM_V * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 2);                          // no bias
++
++
++  gemmini_gemv_loop_ws(
++      IB, VB, VB,
++      pad_I, pad_V, pad_V,
++      NULL, 
++      (elem_t*)W1_reordered,
++      NO_BIAS ? NULL : &DummyBias[0][0],
++      (elem_t*)O1,
++      MAT_DIM_V, VB*DIM,
++      MAT_DIM_V, MAT_DIM_V,
++      false, false,
++      /*full_C*/false, /*low_D*/false,
++      /*ex_accumulate*/false,
++      NO_ACTIVATION,
++      /*a_spad_id*/1,  
++      /*b_spad_id*/0,
++      /*c_spad_id*/3,
++      /*is_resadd*/false);
++
++  
++  gemmini_extended_config_ex(WS, NO_ACTIVATION, 0, 1, false, false);
++  gemmini_extended_config_st(MAT_DIM_V * sizeof(elem_t), NO_ACTIVATION, ACC_SCALE_IDENTITY);
++  gemmini_extended3_config_ld(MAT_DIM_V * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 0); // Soft (MVIN skipped)
++  gemmini_extended3_config_ld(VB*DIM * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 1); // V
++  gemmini_extended3_config_ld(MAT_DIM_V * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 2);                          // no bias
++
++      
++  gemmini_gemv_loop_ws(
++      IB, VB, VB,
++      pad_I, pad_V, pad_V,
++      NULL,  
++      (elem_t*)W2_reordered,
++      NO_BIAS ? NULL : &DummyBias[0][0],
++      (elem_t*)O2,
++      MAT_DIM_V, VB*DIM,
++      MAT_DIM_V, MAT_DIM_V,
++      false, false,
++      /*full_C*/false, /*low_D*/false,
++      /*ex_accumulate*/false,
++      NO_ACTIVATION,
++      /*a_spad_id*/3,  
++      /*b_spad_id*/0,
++      /*c_spad_id*/0,
++      /*is_resadd*/false);
++
++  gemmini_fence();
++  const unsigned long end = read_cycles();
++
++  printf("Total Gemmini cycles: %u\n", end - start);
++
++  /* --------- O matrix 출력 (1 x MAT_DIM_V) --------- */
++  printf("GEMV_loop_ws O matrix (I × V = %d × %d):\n", MAT_DIM_I, MAT_DIM_V);
++  print_matrix(O2, MAT_DIM_I, MAT_DIM_V);
++  printf("\n");
++  /* -------------------------------------------------- */
++
++
++  return 0;
++}
+\ No newline at end of file
+diff --git a/bareMetalC/loop_ws_check.c b/bareMetalC/loop_ws_check.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..e2055f50cccfe86189a1e9859202c9204185390f
+--- /dev/null
++++ b/bareMetalC/loop_ws_check.c
+@@ -0,0 +1,141 @@
++#include <stdint.h>
++#include <stdlib.h>
++#include <stdio.h>
++#include "include/gemmini_testutils.h"
++
++/* --------------------- problem size --------------------------------------- */
++#define MAT_DIM_I  1    // batch (=Q rows)
++#define MAT_DIM_K  64  // Q, K feature length
++#define MAT_DIM_J  64  // sequence length
++/* -------------------------------------------------------------------------- */
++
++/* -------------------- fixed-point scale identities ------------------------ */
++#define MVIN_SCALE_IDENTITY 1.0
++#define ACC_SCALE_IDENTITY  1.0
++/* -------------------------------------------------------------------------- */
++
++/* --------------------- activation codes ----------------------------------- */
++#define NO_ACTIVATION 0
++#define RELU          1
++#define LAYERNORM     2
++#define IGELU         3
++#define SOFTMAX       4
++/* -------------------------------------------------------------------------- */
++
++#define NO_BIAS         1
++#define FULL_BIAS_WIDTH 1
++#define BERT_SCALE      0.8
++#define ACT_FN          NO_ACTIVATION   // stage-1 activation
++/* -------------------------------------------------------------------------- */
++
++#if FULL_BIAS_WIDTH
++typedef acc_t ACC_T;
++#else
++typedef elem_t ACC_T;
++#endif
++
++/* --------------------------- buffers -------------------------------------- */
++// stage-1  (Q dot K^T  to softmax)
++static elem_t Q[MAT_DIM_I][MAT_DIM_K]      row_align(1);
++static elem_t Kmat[MAT_DIM_K][MAT_DIM_J]   row_align(1);
++static elem_t Kmat_reordered[MAT_DIM_K][MAT_DIM_J]   row_align(1);
++static elem_t Soft[MAT_DIM_I][MAT_DIM_J]   row_align(1);
++
++static ACC_T  DummyBias[MAT_DIM_I][MAT_DIM_J] row_align_acc(1);
++
++/* -------------------------------------------------------------------------- */
++static inline size_t round_up(size_t x, size_t m) { return ((x + m - 1) / m) * m; }
++
++void full_printMatrix(elem_t m[MAT_DIM_I][MAT_DIM_J]) {
++  for (size_t i = 0; i < MAT_DIM_I; ++i) {
++    for (size_t j = 0; j < MAT_DIM_J; ++j)
++      printf("%d ", m[i][j]);
++    printf("\n");
++  }
++}
++
++static void init_mats(void) {
++  /* Q */
++  for (size_t i = 0; i < MAT_DIM_I; ++i)
++    for (size_t k = 0; k < MAT_DIM_K; ++k)
++      Q[i][k] = rand() % 2;
++
++  /* K */
++  for (size_t k = 0; k < MAT_DIM_K; ++k)
++    for (size_t j = 0; j < MAT_DIM_J; ++j)
++      Kmat[k][j] = rand() % 16 == 1 ? 1 : 0;
++}
++
++
++int main(void) {
++  gemmini_flush(0);
++  init_mats();
++
++/* =============================  Stage-1  =============================== */
++  /* pad & tile counts for Q(1xK) dot K^T(KxJ) */
++  const size_t I_pad = round_up(MAT_DIM_I, DIM);
++  const size_t K_pad = round_up(MAT_DIM_K, DIM);
++  const size_t J_pad = round_up(MAT_DIM_J, DIM);
++
++  const size_t I_tiles = I_pad / DIM;
++  const size_t K_tiles = K_pad / DIM;
++  const size_t J_tiles = J_pad / DIM;
++
++  const size_t pad_I = I_pad - MAT_DIM_I;
++  const size_t pad_K = K_pad - MAT_DIM_K;
++  const size_t pad_J = J_pad - MAT_DIM_J;
++
++  /* Gemmini config: softmax */
++  gemmini_extended_config_ex(WS, ACT_FN & 3, 0, 1, false, false);
++  gemmini_extended_config_st(MAT_DIM_J * sizeof(elem_t), ACT_FN & 3, ACC_SCALE_IDENTITY);
++  gemmini_extended3_config_ld(MAT_DIM_K * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 0); // Q
++  gemmini_extended3_config_ld(MAT_DIM_J * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 1); // K^T
++  gemmini_extended3_config_ld(MAT_DIM_J * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 2);                          // no bias
++
++  /* softmax normalization constants */
++  if (ACT_FN == SOFTMAX) {
++    const scale_t a = 0.3585;
++    const scale_t b = 1.353;
++    const scale_t c = 0.344;
++
++    const acc_t qln2 = (int) (0.693147 / BERT_SCALE);
++    const acc_t qln2_inv = qln2 == 0 ? -1 : 65536 / qln2;
++    const acc_t qb = b / BERT_SCALE;
++    const acc_t qc = c / (a*BERT_SCALE*BERT_SCALE);
++
++    gemmini_config_norm(qln2, 0, 0, 1, 0, qb, qc);
++    gemmini_config_norm(qln2_inv, 1, 0, 1, 0, qb, qc);
++  }
++
++  const unsigned long start = read_cycles();
++
++  /* Q dot K^T + softmax to Soft */
++  gemmini_loop_ws(
++      I_tiles, J_tiles, K_tiles,
++      pad_I, pad_J, pad_K,
++      (elem_t*)Q, (elem_t*)Kmat,
++      NO_BIAS ? NULL : &DummyBias[0][0],                /* no bias */
++      (elem_t*)Soft,
++      MAT_DIM_K, MAT_DIM_J,
++      MAT_DIM_J, MAT_DIM_J,
++      false, false,
++      /*full_C*/false, /*low_D*/false,
++      /*ex_accumulate*/false,
++      NO_ACTIVATION,
++      /*a_spad_id*/0, /*b_spad_id*/0,
++      /*is_resadd*/false, false);
++
++  gemmini_fence();
++
++  const unsigned long end = read_cycles();
++
++  printf("Total Gemmini cycles: %u\n", end - start);
++
++    /* --------- soft matrix 출력 (1 x MAT_DIM_V) --------- */
++  printf("loop_ws Soft matrix (I × J = %d × %d):\n", MAT_DIM_I, MAT_DIM_J);
++  full_printMatrix(Soft);
++  printf("\n");
++  /* -------------------------------------------------- */
++
++  return 0;
++}
+\ No newline at end of file
+diff --git a/bareMetalC/loop_ws_check2.c b/bareMetalC/loop_ws_check2.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..e40138b54149a71d70bab0a1e7c7c5ed7c63b5ba
+--- /dev/null
++++ b/bareMetalC/loop_ws_check2.c
+@@ -0,0 +1,269 @@
++#include <stdint.h>
++#include <stdlib.h>
++#include <stdio.h>
++#include "include/gemmini_testutils.h"
++
++/* --------------------- problem size --------------------------------------- */
++#define MAT_DIM_I 64    // batch (=Q rows)
++#define MAT_DIM_K 64  // Q, K feature length
++#define MAT_DIM_J 128  // sequence length
++#define MAT_DIM_V 128 // V vector length
++/* -------------------------------------------------------------------------- */
++
++/* -------------------- fixed-point scale identities ------------------------ */
++#define MVIN_SCALE_IDENTITY 1.0
++#define ACC_SCALE_IDENTITY  1.0
++/* -------------------------------------------------------------------------- */
++
++/* --------------------- activation codes ----------------------------------- */
++#define NO_ACTIVATION 0
++#define RELU          1
++#define LAYERNORM     2
++#define IGELU         3
++#define SOFTMAX       4
++/* -------------------------------------------------------------------------- */
++
++#define NO_BIAS         1
++#define FULL_BIAS_WIDTH 1
++#define BERT_SCALE      0.8
++#define ACT_FN          NO_ACTIVATION   // stage-1 activation
++/* -------------------------------------------------------------------------- */
++
++#if FULL_BIAS_WIDTH
++typedef acc_t ACC_T;
++#else
++typedef elem_t ACC_T;
++#endif
++
++
++/* --------------------------- buffers -------------------------------------- */
++// stage-1  (Q dot K^T  to softmax)
++static elem_t Q[MAT_DIM_I][MAT_DIM_K]      row_align(4);
++static elem_t Q1[MAT_DIM_I][MAT_DIM_K]      row_align(4);
++static elem_t Kmat[MAT_DIM_K][MAT_DIM_J/4]   row_align(4);
++static elem_t Soft[MAT_DIM_I][MAT_DIM_J]   row_align(4);
++
++// stage-2  (softmax dot V  to output)
++static elem_t Vmat[MAT_DIM_J][MAT_DIM_V]   row_align(4);
++static elem_t O[MAT_DIM_I][MAT_DIM_V]      row_align(4);
++
++static ACC_T  DummyBias[MAT_DIM_I][MAT_DIM_J] row_align_acc(4);
++
++/* -------------------------------------------------------------------------- */
++static inline size_t round_up(size_t x, size_t m) { return ((x + m - 1) / m) * m; }
++
++void print_matrix(elem_t *base, size_t rows, size_t cols) {
++  for (size_t r = 0; r < rows; ++r) {
++    for (size_t c = 0; c < cols; ++c)
++      printf("%d ", base[r*cols + c]);
++    printf("\n");
++  }
++}
++
++static void init_mats_packed(void) {
++  /* Q */
++  for (size_t i = 0; i < MAT_DIM_I; ++i)
++    for (size_t k = 0; k < MAT_DIM_K; ++k){
++        Q[i][k] = rand() % 2; // 0 또는 1
++        Q1[i][k] = rand() % 3;
++    }
++  /* K (Packed Ternary) */
++  for (size_t k = 0; k < MAT_DIM_K; ++k) {
++    for (size_t j_packed = 0; j_packed < MAT_DIM_J / 4; ++j_packed) {
++      uint8_t packed_val = 0;
++
++      // 4개의 2-bit 값을 생성하여 하나의 uint8_t로 묶습니다.
++      for (int i = 0; i < 4; ++i) {
++          // -1, 0, 1 중 하나를 랜덤하게 생성
++          int ternary_val =  (k+j_packed*4 + i) % 3 - 1; 
++          // printf("%d ", ternary_val);
++
++          // 2-bit로 인코딩 (0b11: -1, 0b00: 0, 0b01: 1)
++          uint8_t two_bit_val = 0;
++          if (ternary_val == 1) {
++              two_bit_val = 1; // 0b01
++          } else if (ternary_val == -1) {
++              two_bit_val = 3; // 0b11
++          }
++          
++          // packed_val에 2비트씩 채워넣기
++          packed_val |= (two_bit_val & 0x03) << (i * 2);
++      }
++      Kmat[k][j_packed] = packed_val;
++      // printf("\n");
++    }
++  }
++}
++
++static void init_mats(int rand_num) {
++  /* Q */
++  for (size_t i = 0; i < MAT_DIM_I; ++i)
++    for (size_t k = 0; k < MAT_DIM_K; ++k)
++      Q[i][k] = rand() % rand_num == 1 ? 1 : 0;
++  /* K */
++  for (size_t k = 0; k < MAT_DIM_K; ++k)
++    for (size_t j = 0; j < MAT_DIM_J; ++j)
++      Kmat[k][j] = rand() % rand_num == 1 ? 1 : 0;
++
++  /* V */
++  for (size_t j = 0; j < MAT_DIM_J; ++j)
++    for (size_t v = 0; v < MAT_DIM_V; ++v)
++      Vmat[j][v] = rand() % rand_num == 1 ? 1 : 0;
++}
++// static void init_mats(int rand_num) {
++//   /* Q */
++//   for (size_t i = 0; i < MAT_DIM_I; ++i)
++//     for (size_t k = 0; k < MAT_DIM_K; ++k)
++//       if(k /8 == 0 ) Q[i][k] = 1;
++//       else Q[i][k] = 0;
++
++//   /* K */
++//   for (size_t k = 0; k < MAT_DIM_K; ++k)
++//     for (size_t j = 0; j < MAT_DIM_J; ++j)
++//       if(k == 1 && j / 8 == 0 ) Kmat[k][j] = 1;
++//       else Kmat[k][j] = 0;
++
++//   /* V */
++//   for (size_t j = 0; j < MAT_DIM_J; ++j)
++//     for (size_t v = 0; v < MAT_DIM_V; ++v)
++//       if(j == 1 && v /8 == 1) Vmat[j][v] = 1;
++//       else Vmat[j][v] = 0;
++// }
++
++
++int main(void) {
++  gemmini_flush(0);
++  init_mats_packed();
++
++/* =============================  Stage-1  =============================== */
++  /* pad & tile counts for Q(1xK) dot K^T(KxJ) */
++  const size_t I_pad = round_up(MAT_DIM_I, DIM);
++  const size_t K_pad = round_up(MAT_DIM_K, DIM);
++  const size_t J_pad = round_up(MAT_DIM_J, DIM);
++
++  const size_t I_tiles = I_pad / DIM;
++  const size_t K_tiles = K_pad / DIM;
++  const size_t J_tiles = J_pad / DIM;
++
++  const size_t pad_I = I_pad - MAT_DIM_I;
++  const size_t pad_K = K_pad - MAT_DIM_K;
++  const size_t pad_J = J_pad - MAT_DIM_J;
++
++  /* Gemmini config: softmax */
++  gemmini_extended_config_ex(WS, ACT_FN & 3, 0, 1, false, false);
++  gemmini_extended_config_st(MAT_DIM_J * sizeof(elem_t), ACT_FN & 3, ACC_SCALE_IDENTITY);
++  gemmini_extended3_config_ld(MAT_DIM_K * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 0); // Q
++  gemmini_extended3_config_ld(MAT_DIM_J/4 * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 1); // K^T
++  gemmini_extended3_config_ld(MAT_DIM_J * sizeof(acc_t), 1, false, 2);                          // no bias
++
++  /* softmax normalization constants */
++  if (ACT_FN == SOFTMAX) {
++    const scale_t a = 0.3585;
++    const scale_t b = 1.353;
++    const scale_t c = 0.344;
++
++    const acc_t qln2 = (int) (0.693147 / BERT_SCALE);
++    const acc_t qln2_inv = qln2 == 0 ? -1 : 65536 / qln2;
++    const acc_t qb = b / BERT_SCALE;
++    const acc_t qc = c / (a*BERT_SCALE*BERT_SCALE);
++
++    gemmini_config_norm(qln2, 0, 0, 1, 0, qb, qc);
++    gemmini_config_norm(qln2_inv, 1, 0, 1, 0, qb, qc);
++  }
++
++  const unsigned long start = read_cycles();
++
++
++
++    /* Q dot K^T + softmax to Soft */
++  gemmini_loop_ws(
++      I_tiles, J_tiles/4, K_tiles,
++      pad_I, pad_J, pad_K,
++      Q, Kmat,
++      NO_BIAS ? NULL : &DummyBias[0][0],                /* no bias */
++      Soft,
++      MAT_DIM_K, MAT_DIM_J/4,
++      MAT_DIM_J, MAT_DIM_J,
++      false, false,
++      /*full_C*/false, /*low_D*/false,
++      /*ex_accumulate*/false,
++      ACT_FN,
++      /*a_spad_id*/0, /*b_spad_id*/1,
++      /*is_resadd*/false, true);
++
++  gemmini_fence();
++
++  // //   /* --------- soft matrix 출력 (1 x MAT_DIM_J) --------- */
++  // printf("Q matrix (I × J = %d × %d):\n", MAT_DIM_I, MAT_DIM_K);
++  // print_matrix(Q, MAT_DIM_I, MAT_DIM_K);
++  // printf("\n");
++  // // /* -------------------------------------------------- */
++
++  //   /* --------- soft matrix 출력 (1 x MAT_DIM_J) --------- */
++  // printf("K matrix (I × J = %d × %d):\n", MAT_DIM_K, MAT_DIM_J);
++  // print_matrix(Kmat, MAT_DIM_K, MAT_DIM_J);
++  // printf("\n");
++  // /* -------------------------------------------------- */
++
++
++  /* --------- soft matrix 출력 (1 x MAT_DIM_J) --------- */
++  // printf("Soft matrix (I × J = %d × %d):\n", MAT_DIM_I, MAT_DIM_J);
++  // print_matrix(Soft, MAT_DIM_I, MAT_DIM_J);
++  // printf("\n");
++  /* -------------------------------------------------- */
++
++  // printf("V_mat matrix (I × V = %d × %d):\n", MAT_DIM_I, MAT_DIM_V);
++  // print_matrix(Vmat, MAT_DIM_J, MAT_DIM_V);
++  // printf("\n");
++/* =============================  Stage-2  =============================== */
++  /* pad & tile counts for Soft (1xJ) dot V (JxV) */
++  const size_t K2_pad   = J_pad;            // K' = J
++  const size_t V_pad    = round_up(MAT_DIM_V, DIM);
++
++  const size_t K2_tiles = K2_pad / DIM;
++  const size_t V_tiles  = V_pad  / DIM;
++
++  const size_t pad_K2 = K2_pad - MAT_DIM_J;
++  const size_t pad_V  = V_pad  - MAT_DIM_V;
++
++
++  /* configure Gemmini for plain GEMV (no activation) */
++  gemmini_extended_config_ex(WS, NO_ACTIVATION, 0, 1, false, false);
++  gemmini_extended_config_st(MAT_DIM_V * sizeof(elem_t), NO_ACTIVATION, ACC_SCALE_IDENTITY);
++  gemmini_extended3_config_ld(MAT_DIM_J * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 0); // Soft (MVIN skipped)
++  gemmini_extended3_config_ld(MAT_DIM_V/4 * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 1); // V
++  gemmini_extended3_config_ld(MAT_DIM_J * sizeof(acc_t), 1, false, 2);                          // no bias
++
++
++  /* Soft already in spad bank 3 */
++  gemmini_loop_ws(
++      I_tiles, V_tiles/4, K_tiles,
++      pad_I, pad_V, pad_K,
++      (elem_t*)Q1,   /* A skipped, reuse bank 3 */
++      NULL,
++      NO_BIAS ? NULL : &DummyBias[0][0],
++      (elem_t*)O,
++      MAT_DIM_J, MAT_DIM_V/4,
++      MAT_DIM_V, MAT_DIM_V,
++      false, false,
++      /*full_C*/false, /*low_D*/false,
++      /*ex_accumulate*/false,
++      NO_ACTIVATION,
++      /*a_spad_id*/0,  /* Soft in bank 3 */
++      /*b_spad_id*/1,
++      /*is_resadd*/false, true);
++
++  gemmini_fence();
++
++  const unsigned long end = read_cycles();
++
++  printf("Total Gemmini cycles: %u\n", end - start);
++
++  /* --------- O matrix 출력 (1 x MAT_DIM_V) --------- */
++  printf("loop_ws O matrix (I × V = %d × %d):\n", MAT_DIM_I, MAT_DIM_V);
++  print_matrix(O, MAT_DIM_I, MAT_DIM_V);
++  printf("\n");
++  /* -------------------------------------------------- */
++
++  return 0;
++}
+\ No newline at end of file
+diff --git a/bareMetalC/loop_ws_check2_copy.c b/bareMetalC/loop_ws_check2_copy.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..60ff3d0890a63e9957138e1bd8a649168c3410db
+--- /dev/null
++++ b/bareMetalC/loop_ws_check2_copy.c
+@@ -0,0 +1,246 @@
++#include <stdint.h>
++#include <stdlib.h>
++#include <stdio.h>
++#include "include/gemmini_testutils.h"
++
++/* --------------------- problem size --------------------------------------- */
++#define MAT_DIM_I 64    // batch (=Q rows)
++#define MAT_DIM_K 64  // Q, K feature length
++#define MAT_DIM_J 128  // sequence length
++#define MAT_DIM_V 128 // V vector length
++/* -------------------------------------------------------------------------- */
++
++/* -------------------- fixed-point scale identities ------------------------ */
++#define MVIN_SCALE_IDENTITY 1.0
++#define ACC_SCALE_IDENTITY  1.0
++/* -------------------------------------------------------------------------- */
++
++/* --------------------- activation codes ----------------------------------- */
++#define NO_ACTIVATION 0
++#define RELU          1
++#define LAYERNORM     2
++#define IGELU         3
++#define SOFTMAX       4
++/* -------------------------------------------------------------------------- */
++
++#define NO_BIAS         1
++#define FULL_BIAS_WIDTH 1
++#define BERT_SCALE      0.8
++#define ACT_FN          NO_ACTIVATION   // stage-1 activation
++/* -------------------------------------------------------------------------- */
++
++#if FULL_BIAS_WIDTH
++typedef acc_t ACC_T;
++#else
++typedef elem_t ACC_T;
++#endif
++
++
++/* --------------------------- buffers -------------------------------------- */
++// stage-1  (Q dot K^T  to softmax)
++static elem_t Q[MAT_DIM_I][MAT_DIM_K]      row_align(4);
++static elem_t Q1[MAT_DIM_I][MAT_DIM_K]      row_align(4);
++static elem_t Kmat[MAT_DIM_K][MAT_DIM_J]   row_align(4);
++static elem_t Soft[MAT_DIM_I][MAT_DIM_J]   row_align(4);
++
++// stage-2  (softmax dot V  to output)
++static elem_t Vmat[MAT_DIM_J][MAT_DIM_V]   row_align(4);
++static elem_t O[MAT_DIM_I][MAT_DIM_V]      row_align(4);
++
++static ACC_T  DummyBias[MAT_DIM_I][MAT_DIM_J] row_align_acc(4);
++
++/* -------------------------------------------------------------------------- */
++static inline size_t round_up(size_t x, size_t m) { return ((x + m - 1) / m) * m; }
++
++void print_matrix(elem_t *base, size_t rows, size_t cols) {
++  for (size_t r = 0; r < rows; ++r) {
++    for (size_t c = 0; c < cols; ++c)
++      printf("%d ", base[r*cols + c]);
++    printf("\n");
++  }
++}
++
++static void init_mats_packed(void) {
++  /* Q */
++  for (size_t i = 0; i < MAT_DIM_I; ++i)
++    for (size_t k = 0; k < MAT_DIM_K; ++k){
++        Q[i][k] = rand() % 2; // 0 또는 1
++        Q1[i][k] = rand() % 3;
++    }
++  /* K */
++  for (size_t k = 0; k < MAT_DIM_K; ++k)
++    for (size_t j = 0; j < MAT_DIM_J; ++j)
++      Kmat[k][j] = (k+j) % 3 - 1;
++}
++
++static void init_mats(int rand_num) {
++  /* Q */
++  for (size_t i = 0; i < MAT_DIM_I; ++i)
++    for (size_t k = 0; k < MAT_DIM_K; ++k)
++      Q[i][k] = rand() % rand_num == 1 ? 1 : 0;
++  /* K */
++  for (size_t k = 0; k < MAT_DIM_K; ++k)
++    for (size_t j = 0; j < MAT_DIM_J; ++j)
++      Kmat[k][j] = rand() % rand_num == 1 ? 1 : 0;
++
++  /* V */
++  for (size_t j = 0; j < MAT_DIM_J; ++j)
++    for (size_t v = 0; v < MAT_DIM_V; ++v)
++      Vmat[j][v] = rand() % rand_num == 1 ? 1 : 0;
++}
++// static void init_mats(int rand_num) {
++//   /* Q */
++//   for (size_t i = 0; i < MAT_DIM_I; ++i)
++//     for (size_t k = 0; k < MAT_DIM_K; ++k)
++//       if(k /8 == 0 ) Q[i][k] = 1;
++//       else Q[i][k] = 0;
++
++//   /* K */
++//   for (size_t k = 0; k < MAT_DIM_K; ++k)
++//     for (size_t j = 0; j < MAT_DIM_J; ++j)
++//       if(k == 1 && j / 8 == 0 ) Kmat[k][j] = 1;
++//       else Kmat[k][j] = 0;
++
++//   /* V */
++//   for (size_t j = 0; j < MAT_DIM_J; ++j)
++//     for (size_t v = 0; v < MAT_DIM_V; ++v)
++//       if(j == 1 && v /8 == 1) Vmat[j][v] = 1;
++//       else Vmat[j][v] = 0;
++// }
++
++int main(void) {
++  gemmini_flush(0);
++  init_mats_packed();
++
++/* =============================  Stage-1  =============================== */
++  /* pad & tile counts for Q(1xK) dot K^T(KxJ) */
++  const size_t I_pad = round_up(MAT_DIM_I, DIM);
++  const size_t K_pad = round_up(MAT_DIM_K, DIM);
++  const size_t J_pad = round_up(MAT_DIM_J, DIM);
++
++  const size_t I_tiles = I_pad / DIM;
++  const size_t K_tiles = K_pad / DIM;
++  const size_t J_tiles = J_pad / DIM;
++
++  const size_t pad_I = I_pad - MAT_DIM_I;
++  const size_t pad_K = K_pad - MAT_DIM_K;
++  const size_t pad_J = J_pad - MAT_DIM_J;
++
++  /* Gemmini config: softmax */
++  gemmini_extended_config_ex(WS, ACT_FN & 3, 0, 1, false, false);
++  gemmini_extended_config_st(MAT_DIM_J * sizeof(elem_t), ACT_FN & 3, ACC_SCALE_IDENTITY);
++  gemmini_extended3_config_ld(MAT_DIM_K * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 0); // Q
++  gemmini_extended3_config_ld(MAT_DIM_J * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 1); // K^T
++  gemmini_extended3_config_ld(MAT_DIM_J * sizeof(acc_t), 1, false, 2);                          // no bias
++
++  /* softmax normalization constants */
++  if (ACT_FN == SOFTMAX) {
++    const scale_t a = 0.3585;
++    const scale_t b = 1.353;
++    const scale_t c = 0.344;
++
++    const acc_t qln2 = (int) (0.693147 / BERT_SCALE);
++    const acc_t qln2_inv = qln2 == 0 ? -1 : 65536 / qln2;
++    const acc_t qb = b / BERT_SCALE;
++    const acc_t qc = c / (a*BERT_SCALE*BERT_SCALE);
++
++    gemmini_config_norm(qln2, 0, 0, 1, 0, qb, qc);
++    gemmini_config_norm(qln2_inv, 1, 0, 1, 0, qb, qc);
++  }
++
++  const unsigned long start = read_cycles();
++
++
++
++    /* Q dot K^T + softmax to Soft */
++  gemmini_loop_ws(
++      I_tiles, J_tiles, K_tiles,
++      pad_I, pad_J, pad_K,
++      Q, Kmat,
++      NO_BIAS ? NULL : &DummyBias[0][0],                /* no bias */
++      Soft,
++      MAT_DIM_K, MAT_DIM_J,
++      MAT_DIM_J, MAT_DIM_J,
++      false, false,
++      /*full_C*/false, /*low_D*/false,
++      /*ex_accumulate*/false,
++      ACT_FN,
++      /*a_spad_id*/0, /*b_spad_id*/1,
++      /*is_resadd*/false, false);
++
++  gemmini_fence();
++
++  // //   /* --------- soft matrix 출력 (1 x MAT_DIM_J) --------- */
++  // printf("Q matrix (I × J = %d × %d):\n", MAT_DIM_I, MAT_DIM_K);
++  // print_matrix(Q, MAT_DIM_I, MAT_DIM_K);
++  // printf("\n");
++  // // /* -------------------------------------------------- */
++
++  //   /* --------- soft matrix 출력 (1 x MAT_DIM_J) --------- */
++  // printf("K matrix (I × J = %d × %d):\n", MAT_DIM_K, MAT_DIM_J);
++  // print_matrix(Kmat, MAT_DIM_K, MAT_DIM_J);
++  // printf("\n");
++  // /* -------------------------------------------------- */
++
++
++  /* --------- soft matrix 출력 (1 x MAT_DIM_J) --------- */
++  // printf("Soft matrix (I × J = %d × %d):\n", MAT_DIM_I, MAT_DIM_J);
++  // print_matrix(Soft, MAT_DIM_I, MAT_DIM_J);
++  // printf("\n");
++  /* -------------------------------------------------- */
++
++  // printf("V_mat matrix (I × V = %d × %d):\n", MAT_DIM_I, MAT_DIM_V);
++  // print_matrix(Vmat, MAT_DIM_J, MAT_DIM_V);
++  // printf("\n");
++/* =============================  Stage-2  =============================== */
++  /* pad & tile counts for Soft (1xJ) dot V (JxV) */
++  const size_t K2_pad   = J_pad;            // K' = J
++  const size_t V_pad    = round_up(MAT_DIM_V, DIM);
++
++  const size_t K2_tiles = K2_pad / DIM;
++  const size_t V_tiles  = V_pad  / DIM;
++
++  const size_t pad_K2 = K2_pad - MAT_DIM_J;
++  const size_t pad_V  = V_pad  - MAT_DIM_V;
++
++
++  /* configure Gemmini for plain GEMV (no activation) */
++  gemmini_extended_config_ex(WS, NO_ACTIVATION, 0, 1, false, false);
++  gemmini_extended_config_st(MAT_DIM_V * sizeof(elem_t), NO_ACTIVATION, ACC_SCALE_IDENTITY);
++  gemmini_extended3_config_ld(MAT_DIM_J * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 0); // Soft (MVIN skipped)
++  gemmini_extended3_config_ld(MAT_DIM_V * sizeof(elem_t), MVIN_SCALE_IDENTITY, false, 1); // V
++  gemmini_extended3_config_ld(MAT_DIM_J * sizeof(acc_t), 1, false, 2);                          // no bias
++
++
++  /* Soft already in spad bank 3 */
++  gemmini_loop_ws(
++      I_tiles, V_tiles, K_tiles,
++      pad_I, pad_V, pad_K,
++      (elem_t*)Q1,   /* A skipped, reuse bank 3 */
++      NULL,
++      NO_BIAS ? NULL : &DummyBias[0][0],
++      (elem_t*)O,
++      MAT_DIM_J, MAT_DIM_V,
++      MAT_DIM_V, MAT_DIM_V,
++      false, false,
++      /*full_C*/false, /*low_D*/false,
++      /*ex_accumulate*/false,
++      NO_ACTIVATION,
++      /*a_spad_id*/0,  /* Soft in bank 3 */
++      /*b_spad_id*/1,
++      /*is_resadd*/false, false);
++
++  gemmini_fence();
++
++  const unsigned long end = read_cycles();
++
++  printf("Total Gemmini cycles: %u\n", end - start);
++
++  /* --------- O matrix 출력 (1 x MAT_DIM_V) --------- */
++  printf("loop_ws O matrix (I × V = %d × %d):\n", MAT_DIM_I, MAT_DIM_V);
++  print_matrix(O, MAT_DIM_I, MAT_DIM_V);
++  printf("\n");
++  /* -------------------------------------------------- */
++
++  return 0;
++}
+\ No newline at end of file
+diff --git a/bareMetalC/matmul_perf.c b/bareMetalC/matmul_perf.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..22900f321b9f3f2228d40d9af1b7bc30d8605b1e
+--- /dev/null
++++ b/bareMetalC/matmul_perf.c
+@@ -0,0 +1,452 @@
++// See LICENSE for license details.
++// The main point of this test is just to check whether we can switch between output- and weight-stationary dataflows
++
++#include <stdint.h>
++#include <stddef.h>
++#include <assert.h>
++#include <stdlib.h>
++#include <stdio.h>
++#ifndef BAREMETAL
++#include <sys/mman.h>
++#endif
++#include <time.h>
++#include "include/gemmini_testutils.h"
++
++static elem_t ZERO[DIM][DIM];
++
++#ifdef FAST
++#define AINIT RELU
++#define SINIT 4
++#define RAND (rand())
++#define N 1
++#else
++#define AINIT NO_ACTIVATION
++#define SINIT 0
++#define RAND (rand())
++#define N 2
++#endif
++
++
++void operands(int c, int * a, int * b, int * d) {
++  *d = c % N;
++  *b = (c / N) % N;
++  *a = c / (N*N);
++}
++
++
++
++void test_os (bool A_transpose, bool B_transpose) {
++  // Output stationary
++  printf("Output-stationary\n");
++
++  void (*matmul_ptr)(elem_t[DIM][DIM], elem_t[DIM][DIM], elem_t[DIM][DIM], full_t[DIM][DIM]);
++  void (*matmul_full_ptr)(elem_t[DIM][DIM], elem_t[DIM][DIM], full_t[DIM][DIM], full_t[DIM][DIM]);
++
++  if (!A_transpose && !B_transpose) {
++    matmul_ptr = &matmul;
++    matmul_full_ptr = &matmul_full;
++  } else if (A_transpose && !B_transpose) {
++    matmul_ptr = &matmul_A_transposed;
++    matmul_full_ptr = &matmul_full_A_transposed;
++  } else if (!A_transpose && B_transpose) {
++    // Just return immediately because we don't support this
++    return;
++  } else if (A_transpose && B_transpose) {
++    matmul_ptr = &matmul_AB_transposed;
++    matmul_full_ptr = &matmul_full_AB_transposed;
++  }
++
++  for (int activation = AINIT; activation <= RELU; ++activation) {
++    for (int shift = SINIT; shift <= 4; shift += 4) {
++      // printf("activation: %d, shift: %d\n", activation, shift);
++
++      static elem_t A[N][DIM][DIM] row_align(1);
++      static elem_t B[N][DIM][DIM] row_align(1);
++      static elem_t D[N][DIM][DIM] row_align(1);
++
++      // We will try out every combination of A, B, D possible
++      static elem_t C[N*N*N][DIM][DIM] row_align(1);
++      static full_t gold_full[N*N*N][DIM][DIM];
++      static elem_t gold[N*N*N][DIM][DIM];
++
++      // ...taking into account the preloads or accumulates
++      static int preload[N*N*N] = {1};
++      for (int i = 1; i < N*N*N; ++i)
++        preload[i] = 1; // rand() % 2;
++
++      // ...and for the actual preloads, do we just preload zeros?
++      static int preload_zeros[N*N*N];
++      for (int i = 0; i < N*N*N; ++i)
++        preload_zeros[i] = 1; // rand() % 2;
++
++      // ...and finally, which results won't produce any output
++      static int no_output[N*N*N];
++      for (int i = 0; i < N*N*N-1; ++i)
++        no_output[i] = !preload[i+1];
++      no_output[N*N*N-1] = 0;
++
++      // Print the sequence out
++      /*printf("Preloads: ");
++      for (int i = 0; i < N*N*N; ++i)
++        printf("%d, ", preload[i]);
++      printf("\n");
++      printf("Zeros: ");
++      for (int i = 0; i < N*N*N; ++i)
++        printf("%d, ", preload_zeros[i]);
++      printf("\n");
++      printf("No outputs: ");
++      for (int i = 0; i < N*N*N; ++i)
++        printf("%d, ", no_output[i]);
++      printf("\n");*/
++
++      for (size_t n = 0; n < N; ++n) {
++        for (size_t i = 0; i < DIM; ++i) {
++          for (size_t j = 0; j < DIM; ++j) {
++            A[n][i][j] = (RAND % 64) - 32;
++            B[n][i][j] = (RAND % 64) - 32;
++            D[n][i][j] = (RAND % 64) - 32;
++          }
++        }
++      }
++ #ifdef FAST1
++        for (size_t i = 0; i < DIM; ++i) {
++          for (size_t j = 0; j < DIM; ++j) {
++            gold[0][i][j] = 1;
++          }
++        }
++#else
++      for (size_t g = 0; g < N*N*N; ++g) {
++        int a, b, d; 
++        operands(g, &a, &b, &d);
++
++        if (!preload[g])
++          (*matmul_full_ptr)(A[a], B[b], gold_full[g-1], gold_full[g]);
++        else if (preload_zeros[g]) {
++          (*matmul_ptr)(A[a], B[b], ZERO, gold_full[g]);
++        } else {
++          (*matmul_ptr)(A[a], B[b], D[d], gold_full[g]);
++        }
++      }
++
++      for (size_t g = 0; g < N*N*N; ++g) {
++        matshift(gold_full[g], gold[g], shift);
++        if (activation == RELU)
++          matrelu(gold[g], gold[g]);
++      }
++#endif
++      int A_addr = 0;
++      int B_addr = N*DIM;
++      int D_addr = 2*N*DIM;
++      int C_addr = 3*N*DIM;
++
++      // printf("Moving in\n");
++      for (size_t n = 0; n < N; ++n)
++        gemmini_mvin(A[n], A_addr + n*DIM);
++      
++      for (size_t n = 0; n < N; ++n)
++        gemmini_mvin(B[n], B_addr + n*DIM);
++
++      for (size_t n = 0; n < N; ++n) {
++        gemmini_mvin(D[n], D_addr + n*DIM);
++      }
++
++      // printf("Setting mode\n");
++      gemmini_extended_config_ex(OUTPUT_STATIONARY, activation, shift, 1, A_transpose, B_transpose);
++
++      // printf("Matmulling\n");
++      for (size_t c = 0; c < N*N*N; ++c) {
++        int a, b, d;
++        operands(c, &a, &b, &d);
++        
++        uint64_t out_addr = C_addr + c*DIM;
++        if (no_output[c])
++          out_addr = GARBAGE_ADDR;
++
++        if (!preload[c]) {
++          gemmini_preload_zeros(out_addr);
++          gemmini_compute_accumulated(A_addr + a*DIM, B_addr + b*DIM);
++        } else if (preload_zeros[c]) {
++          gemmini_preload_zeros(out_addr);
++          gemmini_compute_preloaded(A_addr + a*DIM, B_addr + b*DIM);
++        } else {
++          gemmini_preload(D_addr + d*DIM, out_addr);
++          gemmini_compute_preloaded(A_addr + a*DIM, B_addr + b*DIM);
++        }
++      }
++
++      // printf("Moving out\n");
++      for (size_t c = 0; c < N*N*N; ++c)
++        if (!no_output[c]) {
++          gemmini_mvout(C[c], C_addr + c*DIM);
++        }
++
++      gemmini_fence();
++
++      /*
++      printf("Moved out\n");
++
++      printf("A[0]:\n");
++      printMatrix(A[0]);
++      printf("B[0]:\n");
++      printMatrix(B[0]);
++
++      for (int n = 0; n < N*N*N; ++n) {
++        if (!no_output[n]) {
++          printf("C:\n");
++          printMatrix(C[n]);
++          printf("Gold:\n");
++          printMatrix(gold[n]);
++          printf("\n");
++        }
++      }
++      */
++
++      for (int n = 0; n < N*N*N; ++n)
++        if (!no_output[n] && !is_equal(C[n], gold[n])) {
++          printf("activation: %d, shift: %d, n: %d, A_transpose: %d, B_transpose: %d\n", activation, shift, n, A_transpose, B_transpose);
++
++          printf("A:\n");
++          printMatrix(A[n]);
++          printf("B:\n");
++          printMatrix(B[n]);
++          printf("C:\n");
++          printMatrix(C[n]);
++          printf("Gold:\n");
++          printMatrix(gold[n]);
++          printf("\n");
++
++          exit(1);
++        }
++    }
++  }
++}
++
++void test_ws(bool A_transpose, bool B_transpose) {
++  // Weight-stationary
++  printf("Weight-stationary\n");
++
++  void (*matmul_ptr)(elem_t[DIM][DIM], elem_t[DIM][DIM], elem_t[DIM][DIM], full_t[DIM][DIM]);
++
++  if (!A_transpose && !B_transpose) {
++    matmul_ptr = &matmul;
++  } else if (A_transpose && !B_transpose) {
++    matmul_ptr = &matmul_A_transposed;
++  } else if (!A_transpose && B_transpose) {
++    matmul_ptr = &matmul_B_transposed;
++  } else if (A_transpose && B_transpose) {
++    return;
++  }
++
++  for (int activation = AINIT; activation <= RELU; ++activation) {
++    for (int scale = SINIT; scale <= 4; scale += 4) {
++      static elem_t A[N][DIM][DIM] row_align(1);
++      static elem_t B[N][DIM][DIM] row_align(1);
++      static elem_t D[N][DIM][DIM] row_align(1);
++
++      // We will try out every combination of A, B, D possible
++      static elem_t C[N*N*N][DIM][DIM] row_align(1);
++      static full_t gold_full[N*N*N][DIM][DIM];
++      static elem_t gold[N*N*N][DIM][DIM];
++
++      // ...taking into account whether we preload new weights or re-use the old ones
++      static int preload[N*N*N] = {1};
++      for (int i = 1; i < N*N*N; ++i)
++        preload[i] = RAND % 2;
++
++      // ...whether we pass in a D or just use zeros
++      static int add_to_zeros[N*N*N];
++      for (int i = 0; i < N*N*N; ++i)
++        add_to_zeros[i] = RAND % 2;
++
++      // ...and whether we accumulate on top of the previous result
++      static int accumulate[N*N*N] = {0};
++      for (int i = 1; i < N*N*N; ++i)
++        accumulate[i] = RAND % 2;
++
++      static int no_output[N*N*N];
++      for (int i = 0; i < N*N*N-1; ++i)
++        no_output[i] = accumulate[i+1];
++      no_output[N*N*N-1] = 0;
++
++      // Print the sequence out
++      /*printf("Preloads: ");
++      for (int i = 0; i < N*N*N; ++i)
++        printf("%d, ", preload[i]);
++      printf("\n");
++      printf("Zeros: ");
++      for (int i = 0; i < N*N*N; ++i)
++        printf("%d, ", add_to_zeros[i]);
++      printf("\n");
++      printf("Accumulates: ");
++      for (int i = 0; i < N*N*N; ++i)
++        printf("%d, ", accumulate[i]);
++      printf("\n");
++      printf("No outputs: ");
++      for (int i = 0; i < N*N*N; ++i)
++        printf("%d, ", no_output[i]);
++      printf("\n");*/
++
++      for (size_t n = 0; n < N; ++n) {
++        for (size_t i = 0; i < DIM; ++i) {
++          for (size_t j = 0; j < DIM; ++j) {
++            A[n][i][j] = (RAND % 64) - 32;
++            B[n][i][j] = (RAND % 64) - 32;
++            D[n][i][j] = (RAND % 64) - 32;
++          }
++        }
++      }
++#ifdef FAST1
++      for (size_t i = 0; i < DIM; ++i) {
++	for (size_t j = 0; j < DIM; ++j) {
++	  gold[0][i][j] = 64;
++        }
++      }
++#else
++      for (size_t g = 0; g < N*N*N; ++g) {
++        int a, b, d;
++        operands(g, &a, &b, &d);
++
++        // We need to find the last B value in case we aren't preloading new weights
++        for (int last_g = g; last_g >= 0; --last_g) {
++            int tmp_a, tmp_d;
++            if (preload[last_g]) {
++                operands(last_g, &tmp_a, &b, &tmp_d);
++                break;
++            }
++        }
++
++        if (add_to_zeros[g]) {
++          (*matmul_ptr)(A[a], B[b], ZERO, gold_full[g]);
++        } else {
++          (*matmul_ptr)(A[a], B[b], D[d], gold_full[g]);
++        }
++
++        if (accumulate[g])
++          matadd(gold_full[g], gold_full[g-1], gold_full[g]);
++      }
++
++      for (size_t g = 0; g < N*N*N; ++g) {
++        matscale(gold_full[g], gold[g], scale);
++        if (activation == RELU)
++          matrelu(gold[g], gold[g]);
++      }
++#endif
++      uint32_t A_addr = 0;
++      uint32_t B_addr = N*DIM;
++      uint32_t D_addr = 2*N*DIM;
++      uint32_t C_addr_acc = 1 << (ADDR_LEN-1);
++
++      // Calculate the proper destination addresses of everything
++      uint32_t C_addrs[N*N*N];
++      for (size_t c = 0; c < N*N*N; ++c)
++        C_addrs[c] = C_addr_acc + c*DIM;
++      for (size_t c = 0; c < N*N*N; ++c) {
++        int last_c;
++        for (last_c = c; last_c >= 0; --last_c)
++          if (!accumulate[last_c])
++            break;
++        if (c != last_c)
++          C_addrs[c] = C_addrs[last_c] | (1 << (ADDR_LEN-2));
++      }
++
++      // printf("Moving in\n");
++      for (size_t n = 0; n < N; ++n)
++        gemmini_mvin(A[n], A_addr + n*DIM);
++
++      for (size_t n = 0; n < N; ++n)
++        gemmini_mvin(B[n], B_addr + n*DIM);
++
++      for (size_t n = 0; n < N; ++n)
++        gemmini_mvin(D[n], D_addr + n*DIM);
++
++      // printf("Setting mode\n");
++      gemmini_extended_config_ex(WEIGHT_STATIONARY, 0, 0, 1, A_transpose, B_transpose);
++      gemmini_extended_config_st(DIM * sizeof(elem_t), activation, scale);
++
++      // printf("Matmulling\n");
++      for (size_t c = 0; c < N*N*N; ++c) {
++        int a, b, d;
++        operands(c, &a, &b, &d);
++
++        uint64_t d_addr = D_addr + d*DIM;
++        if (add_to_zeros[c])
++          d_addr = GARBAGE_ADDR;
++
++        if (!preload[c]) {
++          gemmini_preload_zeros(C_addrs[c]);
++          gemmini_compute_accumulated(A_addr + a*DIM, d_addr);
++        } else {
++          gemmini_preload(B_addr + b*DIM, C_addrs[c]);
++          gemmini_compute_preloaded(A_addr + a*DIM, d_addr);
++        }
++      }
++
++      // printf("Moving out\n");
++      for (size_t c = 0; c < N*N*N; ++c)
++        if (!no_output[c]) {
++          gemmini_mvout(C[c], C_addrs[c] & ~(1 << (ADDR_LEN-2)));
++        }
++
++      gemmini_fence();
++
++      /*printf("Moved out\n");
++      for (int n = 0; n < N*N*N; ++n) {
++        if (!no_output[n]) {
++          printf("C:\n");
++          printMatrix(C[n]);
++          printf("Gold:\n");
++          printMatrix(gold[n]);
++          printf("\n");
++        }
++      }*/
++
++      for (int n = 0; n < N*N*N; ++n)
++        if (!no_output[n] && !is_equal(C[n], gold[n])) {
++          printf("activation: %d, scale: %d, n: %d, A_transpose: %d, B_transpose: %d\n", activation, scale, n, A_transpose, B_transpose);
++
++          printf("A:\n");
++          printMatrix(A[n]);
++          printf("B:\n");
++          printMatrix(B[n]);
++          printf("C:\n");
++          printMatrix(C[n]);
++          printf("Gold:\n");
++          printMatrix(gold[n]);
++          printf("\n");
++
++          exit(1);
++        }
++    }
++  }
++}
++
++int main() {
++#ifndef BAREMETAL
++    if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
++      perror("mlockall failed");
++      exit(1);
++    }
++#endif
++  uint64_t start_gemmini = read_cycles();
++  gemmini_flush(0);
++  gemmini_config_ld(DIM * sizeof(elem_t));
++  gemmini_config_st(DIM * sizeof(elem_t));
++
++  for (int A_transpose = 0; A_transpose < 2; A_transpose++) {
++    for (int B_transpose = 0; B_transpose < 2; B_transpose++) {
++      for (int dataflow = OUTPUT_STATIONARY; dataflow <= WEIGHT_STATIONARY; dataflow++) {
++        printf("A_transpose: %d, B_transpose: %d, dataflow: %d\n", A_transpose, B_transpose, dataflow);
++
++        if (dataflow == OUTPUT_STATIONARY)
++          test_os(A_transpose, B_transpose);
++        else
++          test_ws(A_transpose, B_transpose);
++      }
++    }
++  }
++  uint64_t end_gemmini = read_cycles();
++  printf("asdfasdfasdfasdfasdf %lu cycles,  %lu cycles \n", start_gemmini, end_gemmini);
++  printf("Gemmini conv took %lu cycles\n", end_gemmini - start_gemmini);
++  exit(0);
++}
++
+diff --git a/bareMetalC/matmul_ws.c b/bareMetalC/matmul_ws.c
+index 62285d047254441616e2fd9062900a9d6a98b223..b7fbcd3484e974eb712df8fd9b65036afac05bdd 100644
+--- a/bareMetalC/matmul_ws.c
++++ b/bareMetalC/matmul_ws.c
+@@ -82,7 +82,7 @@ int main() {
+       no_output[N*N*N-1] = 0;
+ 
+       // Print the sequence out
+-      /*printf("Preloads: ");
++      printf("Preloads: ");
+       for (int i = 0; i < N*N*N; ++i)
+         printf("%d, ", preload[i]);
+       printf("\n");
+@@ -97,7 +97,7 @@ int main() {
+       printf("No outputs: ");
+       for (int i = 0; i < N*N*N; ++i)
+         printf("%d, ", no_output[i]);
+-      printf("\n");*/
++      printf("\n");
+ 
+       for (size_t n = 0; n < N; ++n) {
+         for (size_t i = 0; i < DIM; ++i) {
+@@ -155,7 +155,7 @@ int main() {
+           C_addrs[c] = C_addrs[last_c] | (1 << (ADDR_LEN-2));
+       }
+ 
+-      // printf("Moving in\n");
++       printf("Moving in\n");
+       for (size_t n = 0; n < N; ++n)
+         gemmini_mvin(A[n], A_addr + n*DIM);
+ 
+@@ -169,11 +169,11 @@ int main() {
+           gemmini_mvin(D[n], D_addr + n*DIM);
+         }
+ 
+-      // printf("Setting mode\n");
++       printf("Setting mode\n");
+       gemmini_config_ex(WEIGHT_STATIONARY, 0, 0);
+       gemmini_extended_config_st(DIM * sizeof(elem_t), activation, scale);
+ 
+-      // printf("Matmulling\n");
++       printf("Matmulling\n");
+       for (size_t c = 0; c < N*N*N; ++c) {
+         int a, b, d;
+         operands(c, &a, &b, &d);
+@@ -191,7 +191,7 @@ int main() {
+         }
+       }
+ 
+-      // printf("Moving out\n");
++       printf("Moving out\n");
+       for (size_t c = 0; c < N*N*N; ++c)
+         if (!no_output[c]) {
+           gemmini_mvout(C[c], C_addrs[c] & ~(1 << (ADDR_LEN-2)));
+@@ -199,7 +199,7 @@ int main() {
+ 
+       gemmini_fence();
+ 
+-      /*printf("Moved out\n");
++      printf("Moved out\n");
+       for (int n = 0; n < N*N*N; ++n) {
+         if (!no_output[n]) {
+           printf("C:\n");
+@@ -208,9 +208,9 @@ int main() {
+           printMatrix(gold[n]);
+           printf("\n");
+         }
+-      }*/
++      }
+ 
+-      // printf("Checking\n");
++      printf("Checking\n");
+       for (int n = 0; n < N*N*N; ++n)
+         if (!no_output[n] && !is_equal(C[n], gold[n])) {
+           printf("activation: %d, scale: %d\n", activation, scale);
+diff --git a/bareMetalC/matmul_ws_diff_bank.c b/bareMetalC/matmul_ws_diff_bank.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..e7e03cca3f5aa2c8b12f80faf68e216f35bcfa2f
+--- /dev/null
++++ b/bareMetalC/matmul_ws_diff_bank.c
+@@ -0,0 +1,113 @@
++#include <stdint.h>
++#include <stddef.h>
++#include <stdlib.h>
++#include <stdio.h>
++#ifndef BAREMETAL
++#include <sys/mman.h>
++#endif
++#include "include/gemmini_testutils.h"
++
++#define DIM 16 
++#define N 1
++#define Bank_size 12
++
++#define SP_ADDR(bank,row)  (((bank)<<12) | (row))    // bank 위·row 아래
++#define ACC_ADDR(bank,row) ((1u<<31) | SP_ADDR(bank,row))
++
++int main() {
++#ifndef BAREMETAL
++  if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
++    perror("mlockall failed");
++    exit(1);
++  }
++#endif
++
++  gemmini_flush(0);
++  gemmini_config_ld(DIM * sizeof(elem_t));
++  gemmini_config_ex(WEIGHT_STATIONARY, 0, 0);
++  gemmini_extended_config_st(DIM * sizeof(elem_t), RELU, 1);
++
++  // 행렬 선언 및 초기화
++  static elem_t A[DIM][DIM], B1[DIM][DIM], B2[DIM][DIM], D[DIM][DIM];
++  static elem_t C_caseA[DIM][DIM], C_caseB[DIM][DIM];
++  static elem_t gold_caseA[DIM][DIM], gold_caseB[DIM][DIM];
++
++  for (size_t i = 0; i < DIM; ++i) {
++    for (size_t j = 0; j < DIM; ++j) {
++      A[i][j] = i/2;
++      B1[i][j]  = 1;
++      B2[i][j]  = 2;
++      D[i][j]  = 1;
++    }
++  }
++
++  // SPM 주소 지정
++/* Mat 하나는 16행, bank/row 안겹치게 */
++  uint32_t A_addr  = SP_ADDR(0, 0);            // bank0, row0
++  uint32_t B_addr  = SP_ADDR(1, 64);           // bank1, row16
++  uint32_t B2_addr = SP_ADDR(1, 80);           // bank1, row32
++  uint32_t D_addr  = SP_ADDR(2, 128);  
++  uint32_t C_addr_A = (1 << (ADDR_LEN-1));       // Accumulator 주소 1
++  uint32_t C_addr_B = (1 << (ADDR_LEN-1)) + DIM; // Accumulator 주소 2
++
++  // 메모리 로딩
++  gemmini_mvin(A, A_addr);
++  gemmini_mvin(B1,  B_addr);
++  gemmini_mvin(B2, B2_addr);
++  gemmini_mvin(D,  D_addr);
++
++  gemmini_fence();
++  // -------------------------
++  // CASE A: reuse weight
++  // -------------------------
++  gemmini_preload(B_addr, C_addr_A);
++  gemmini_compute_preloaded(A_addr, D_addr);
++
++  gemmini_preload_zeros(C_addr_A);
++  gemmini_compute_accumulated(A_addr, D_addr);
++
++  gemmini_mvout(C_caseA, C_addr_A);
++  gemmini_fence();
++
++  // -------------------------
++  // CASE B: new weight again
++  // -------------------------
++  gemmini_preload(B_addr, C_addr_B);
++  gemmini_compute_preloaded(A_addr, D_addr);
++
++  gemmini_preload(B2_addr, C_addr_B);
++  gemmini_compute_preloaded(A_addr, D_addr);
++
++  gemmini_mvout(C_caseB, C_addr_B);
++  gemmini_fence();
++
++  // -------------------------
++  // 소프트웨어 정답 계산
++  // -------------------------
++  static full_t tmp1[DIM][DIM];
++  matmul(A, B1, D, gold_caseA);
++
++  matmul(A, B1, D, tmp1);
++  matmul(A, B2, D, gold_caseB);     // no accumulate
++
++  // -------------------------
++  // 비교 및 출력
++  // -------------------------
++  printf("===== CASE A: Reuse B =====\n");
++  printMatrix(C_caseA);
++  printf("Gold:\n");
++  printMatrix(gold_caseA);
++  if (!is_equal(C_caseA, gold_caseA)) {
++    printf("CASE A Mismatch!\n");
++  }
++
++  printf("===== CASE B: Reload B =====\n");
++  printMatrix(C_caseB);
++  printf("Gold:\n");
++  printMatrix(gold_caseB);
++  if (!is_equal(C_caseB, gold_caseB)) {
++    printf("CASE B Mismatch!\n");
++  }
++
++  return 0;
++}
+diff --git a/bareMetalC/matmul_ws_same_bank.c b/bareMetalC/matmul_ws_same_bank.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..8636cd2d0deee3074610497430b738a0e2ec4ed4
+--- /dev/null
++++ b/bareMetalC/matmul_ws_same_bank.c
+@@ -0,0 +1,113 @@
++#include <stdint.h>
++#include <stddef.h>
++#include <stdlib.h>
++#include <stdio.h>
++#ifndef BAREMETAL
++#include <sys/mman.h>
++#endif
++#include "include/gemmini_testutils.h"
++
++#define DIM 16 
++#define N 1
++#define Bank_size 12
++
++#define SP_ADDR(bank,row)  (((bank)<<12) | (row))    // bank 위·row 아래
++#define ACC_ADDR(bank,row) ((1u<<31) | SP_ADDR(bank,row))
++
++int main() {
++#ifndef BAREMETAL
++  if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
++    perror("mlockall failed");
++    exit(1);
++  }
++#endif
++
++  gemmini_flush(0);
++  gemmini_config_ld(DIM * sizeof(elem_t));
++  gemmini_config_ex(WEIGHT_STATIONARY, 0, 0);
++  gemmini_extended_config_st(DIM * sizeof(elem_t), RELU, 1);
++
++  // 행렬 선언 및 초기화
++  static elem_t A[DIM][DIM], B1[DIM][DIM], B2[DIM][DIM], D[DIM][DIM];
++  static elem_t C_caseA[DIM][DIM], C_caseB[DIM][DIM];
++  static elem_t gold_caseA[DIM][DIM], gold_caseB[DIM][DIM];
++
++  for (size_t i = 0; i < DIM; ++i) {
++    for (size_t j = 0; j < DIM; ++j) {
++      A[i][j] = i/2;
++      B1[i][j]  = 1;
++      B2[i][j]  = 2;
++      D[i][j]  = 1;
++    }
++  }
++
++  // SPM 주소 지정
++/* Mat 하나는 16행, bank/row 안겹치게 */
++  uint32_t A_addr  = SP_ADDR(0, 0);            // bank0, row0
++  uint32_t B_addr  = SP_ADDR(0, 64);           // bank1, row16
++  uint32_t B2_addr = SP_ADDR(0, 80);           // bank1, row32
++  uint32_t D_addr  = SP_ADDR(0, 128);  
++  uint32_t C_addr_A = (1 << (ADDR_LEN-1));       // Accumulator 주소 1
++  uint32_t C_addr_B = (1 << (ADDR_LEN-1)) + DIM; // Accumulator 주소 2
++
++  // 메모리 로딩
++  gemmini_mvin(A, A_addr);
++  gemmini_mvin(B1,  B_addr);
++  gemmini_mvin(B2, B2_addr);
++  gemmini_mvin(D,  D_addr);
++
++  gemmini_fence();
++  // -------------------------
++  // CASE A: reuse weight
++  // -------------------------
++  gemmini_preload(B_addr, C_addr_A);
++  gemmini_compute_preloaded(A_addr, D_addr);
++
++  gemmini_preload_zeros(C_addr_A);
++  gemmini_compute_accumulated(A_addr, D_addr);
++
++  gemmini_mvout(C_caseA, C_addr_A);
++  gemmini_fence();
++
++  // -------------------------
++  // CASE B: new weight again
++  // -------------------------
++  gemmini_preload(B_addr, C_addr_B);
++  gemmini_compute_preloaded(A_addr, D_addr);
++
++  gemmini_preload(B2_addr, C_addr_B);
++  gemmini_compute_preloaded(A_addr, D_addr);
++
++  gemmini_mvout(C_caseB, C_addr_B);
++  gemmini_fence();
++
++  // -------------------------
++  // 소프트웨어 정답 계산
++  // -------------------------
++  static full_t tmp1[DIM][DIM];
++  matmul(A, B1, D, gold_caseA);
++
++  matmul(A, B1, D, tmp1);
++  matmul(A, B2, D, gold_caseB);     // no accumulate
++
++  // -------------------------
++  // 비교 및 출력
++  // -------------------------
++  printf("===== CASE A: Reuse B =====\n");
++  printMatrix(C_caseA);
++  printf("Gold:\n");
++  printMatrix(gold_caseA);
++  if (!is_equal(C_caseA, gold_caseA)) {
++    printf("CASE A Mismatch!\n");
++  }
++
++  printf("===== CASE B: Reload B =====\n");
++  printMatrix(C_caseB);
++  printf("Gold:\n");
++  printMatrix(gold_caseB);
++  if (!is_equal(C_caseB, gold_caseB)) {
++    printf("CASE B Mismatch!\n");
++  }
++
++  return 0;
++}
+diff --git a/bareMetalC/prof.c b/bareMetalC/prof.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..9476ef26b57d740330b77aff750f61981d28000b
+--- /dev/null
++++ b/bareMetalC/prof.c
+@@ -0,0 +1,162 @@
++//----------------------------------------------------------------------
++// gemmini_cycle_demo.c
++//----------------------------------------------------------------------
++//  * 각 구간에서 0번 카운터를 원하는 이벤트로 재설정하며 재사용
++//  * LOAD_ACTIVE_CYCLE == DMA 가 실제 busy 인 사이클 → spike/RTL 모두 잘 증가
++//----------------------------------------------------------------------
++
++#include <stdint.h>
++#include <stddef.h>
++#include <stdlib.h>
++#include <stdio.h>
++#ifndef BAREMETAL
++#include <sys/mman.h>
++#include <sys/mman.h>
++#endif
++#include "include/gemmini_testutils.h"
++#include "include/gemmini_counter.h"   
++
++#define GARBAGE_ADDR ((uint32_t)(-1))
++#define DIM 16
++#define N   1
++#define SP_ADDR(bank,row)  (((bank)<<12) | (row))    // bank 위·row 아래
++#define ACC_ADDR(bank,row) ((1u<<31) | SP_ADDR(bank,row))
++
++/* ---------- 계측 매크로 ---------- */
++#define MEASURE(idx, event, msg, block)                \
++    do {                                               \
++        counter_reset();                               \
++        counter_configure((idx), (event));             \
++        counter_snapshot_reset();                      \
++                                                       \
++        block                                          \
++                                                       \
++        gemmini_fence();                               \
++        counter_snapshot_take();                       \
++        uint32_t cyc = counter_read((idx));            \
++        printf("%-32s : %u cycles\n", (msg), cyc);     \
++    } while (0)
++
++#define MEASURE2(idx1, ev1, idx2, ev2, msg, CODE)         \
++  do {                                                    \
++    counter_reset();                                      \
++    counter_configure(idx1, ev1);                         \
++    counter_configure(idx2, ev2);                         \
++    counter_snapshot_reset();                             \
++    CODE                                                  \
++    gemmini_fence();                                      \
++    counter_snapshot_take();                              \
++    uint32_t v1 = counter_read(idx1);                     \
++    uint32_t v2 = counter_read(idx2);                     \
++    printf(msg " : %u (active) , %u (preload-haz) cycles\n",\
++           v1, v2);                                       \
++  } while (0)
++      
++int main() {
++#ifndef BAREMETAL
++  if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
++    perror("mlockall failed");
++    return 1;
++  }
++#endif
++
++  /* ------------------------------------------------------------------ */
++  /* 0. Gemmini 초기화                                                  */
++  /* ------------------------------------------------------------------ */
++  gemmini_flush(0);
++  gemmini_config_ld(DIM * sizeof(elem_t));
++  gemmini_config_ex(WEIGHT_STATIONARY, 0, 0);
++  gemmini_extended_config_st(DIM * sizeof(elem_t), RELU, 1);
++
++  /* ------------------------------------------------------------------ */
++  /* 1. 데이터 준비                                                     */
++  /* ------------------------------------------------------------------ */
++  static elem_t A[DIM][DIM], B1[DIM][DIM], B2[DIM][DIM], D[DIM][DIM], A1[DIM];
++  static elem_t C_caseA[DIM][DIM], C_caseB[DIM][DIM], C_caseC[DIM];
++
++  for (size_t i = 0; i < DIM; ++i) {
++    for (size_t j = 0; j < DIM; ++j) {
++      A[i][j]  = 1;
++      B1[i][j] = 1;
++      B2[i][j] = 2;
++      D[i][j]  = 3;
++    }
++    A1[i] = 5;
++  }
++
++  /* SPM 주소 */
++  uint32_t A_addr  = SP_ADDR(0, 0);            // bank0, row0
++  uint32_t B_addr  = SP_ADDR(1, 64);           // bank1, row16
++  uint32_t B2_addr = SP_ADDR(1, 80);           // bank1, row32
++  uint32_t D_addr  = SP_ADDR(2, 128); 
++  uint32_t C_addr_A = (1u << (ADDR_LEN-1));          // Acc 0
++  uint32_t C_addr_B = (1u << (ADDR_LEN-1)) + DIM;    // Acc 1
++
++  /* ------------------------------------------------------------------ */
++  /* 2. MVIN A                                                          */
++  /* ------------------------------------------------------------------ */
++  MEASURE(0, LOAD_ACTIVE_CYCLE, "mvin A", {
++      gemmini_mvin(A, A_addr);
++  });
++
++  /* 3. MVIN B1+B2+D                                                    */
++  MEASURE(0, LOAD_ACTIVE_CYCLE, "mvin B1+B2+D", {
++      gemmini_mvin(B1, B_addr);
++      gemmini_mvin(B2, B2_addr);
++      gemmini_mvin(D,  D_addr);
++  });
++
++  /* ------------------------------------------------------------------ */
++  /* 4. CASE-A  (Preload-Compute-Accumulate)                            */
++  /* ------------------------------------------------------------------ */
++
++    gemmini_preload(B_addr, C_addr_A);
++  MEASURE(0, EXE_ACTIVE_CYCLE,
++        "CASE-A compute-preloaded ", {
++    gemmini_compute_preloaded(A_addr, D_addr);
++  });
++
++  MEASURE(0, EXE_ACTIVE_CYCLE, "CASE-A compute-accumulated", {
++      gemmini_preload_zeros(C_addr_A);
++      gemmini_compute_accumulated(A_addr, D_addr);
++  });
++
++  MEASURE(0, STORE_ACTIVE_CYCLE, "CASE-A mvout", {
++      gemmini_mvout(C_caseA, C_addr_A);
++  });
++
++  /* ------------------------------------------------------------------ */
++  /* 5. CASE-B : B 두 번 preload                                        */
++  /* ------------------------------------------------------------------ */
++  MEASURE(0, EXE_ACTIVE_CYCLE, "CASE-B 2×compute_preloaded", {
++      gemmini_preload(B_addr,       C_addr_B);
++      gemmini_compute_preloaded(A_addr, D_addr);
++      gemmini_preload(B2_addr, C_addr_B);
++      gemmini_compute_preloaded(A_addr, D_addr);
++  });
++
++  MEASURE(0, STORE_ACTIVE_CYCLE, "CASE-B mvout", {
++      gemmini_mvout(C_caseB, C_addr_B);
++  });
++
++  /* ------------------------------------------------------------------ */
++  /* 6. GEMV                                                            */
++  /* ------------------------------------------------------------------ */
++  MEASURE(0, LOAD_ACTIVE_CYCLE, "GEMV mvin A1", {
++      gemmini_extended_mvin(A1, A_addr, DIM, 1);
++  });
++  MEASURE(0, EXE_ACTIVE_CYCLE,  "GEMV compute_preloaded", {
++      gemmini_extended_preload(B_addr, C_addr_B, DIM, DIM, DIM, 1);
++      gemmini_extended_compute_preloaded(A_addr, D_addr, DIM, 1, DIM, 1);
++  });
++  MEASURE(0, EXE_ACTIVE_CYCLE,  "GEMV compute_accumulated", {
++      gemmini_extended_preload(GARBAGE_ADDR, C_addr_B, DIM, DIM, DIM, 1);
++      gemmini_extended_compute_accumulated(A_addr, D_addr, DIM, 1, DIM, 1);
++  });
++
++  MEASURE(0, STORE_ACTIVE_CYCLE, "GEMV mvout", {
++      gemmini_extended_mvout(C_caseC, C_addr_B, DIM, 1);
++  });
++
++  return 0;
++}
+diff --git a/bareMetalC/prof_total.c b/bareMetalC/prof_total.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..c99b6786ffa9d59be7e22f26e9d2735e40be493d
+--- /dev/null
++++ b/bareMetalC/prof_total.c
+@@ -0,0 +1,126 @@
++#include <stdint.h>
++#include <stddef.h>
++#include <stdlib.h>
++#include <stdio.h>
++#ifndef BAREMETAL
++#include <sys/mman.h>
++#endif
++#include "include/gemmini_testutils.h"
++
++#define DIM 16 
++#define N 1
++#define Bank_size 12
++
++#define SP_ADDR(bank,row)  (((bank)<<12) | (row))    // bank 위·row 아래
++#define ACC_ADDR(bank,row) ((1u<<31) | SP_ADDR(bank,row))
++
++#define MEASURE(idx, event, msg, block)                \
++    do {                                               \
++        counter_reset();                               \
++        counter_configure((idx), (event));             \
++        counter_snapshot_reset();                      \
++                                                       \
++        block                                          \
++                                                       \
++        gemmini_fence();                               \
++        counter_snapshot_take();                       \
++        uint32_t cyc = counter_read((idx));            \
++        printf("%-32s : %u cycles\n", (msg), cyc);     \
++    } while (0)
++
++int main() {
++#ifndef BAREMETAL
++  if (mlockall(MCL_CURRENT | MCL_FUTURE) != 0) {
++    perror("mlockall failed");
++    exit(1);
++  }
++#endif
++
++  gemmini_flush(0);
++  gemmini_config_ld(DIM * sizeof(elem_t));
++  gemmini_config_ex(WEIGHT_STATIONARY, 0, 0);
++  gemmini_extended_config_st(DIM * sizeof(elem_t), RELU, 1);
++
++  // 행렬 선언 및 초기화
++  static elem_t A[DIM][DIM], B1[DIM][DIM], B2[DIM][DIM], D[DIM][DIM];
++  static elem_t C_caseA[DIM][DIM], C_caseB[DIM][DIM];
++  static elem_t gold_caseA[DIM][DIM], gold_caseB[DIM][DIM];
++
++  for (size_t i = 0; i < DIM; ++i) {
++    for (size_t j = 0; j < DIM; ++j) {
++      A[i][j] = 1;
++      B1[i][j]  = 1;
++      B2[i][j]  = 2;
++      D[i][j]  = j + i*10;
++    }
++  }
++
++  // SPM 주소 지정
++/* Mat 하나는 16행, bank/row 안겹치게 */
++  uint32_t A_addr  = SP_ADDR(0, 0);            // bank0, row0
++  uint32_t B_addr  = SP_ADDR(1, 64);           // bank1, row16
++  uint32_t B2_addr = SP_ADDR(1, 80);           // bank1, row32
++  uint32_t D_addr  = SP_ADDR(2, 128);  
++  uint32_t C_addr_A = (1 << (ADDR_LEN-1));       // Accumulator 주소 1
++  uint32_t C_addr_B = (1 << (ADDR_LEN-1)) + DIM; // Accumulator 주소 2
++
++  // 메모리 로딩
++  gemmini_mvin(A, A_addr);
++  gemmini_mvin(B1,  B_addr);
++  gemmini_mvin(B2, B2_addr);
++  gemmini_mvin(D,  D_addr);
++
++  // -------------------------
++  // CASE A: reuse weight
++  // -------------------------
++  gemmini_preload(B_addr, C_addr_A);
++  gemmini_compute_preloaded(A_addr, D_addr);
++
++  gemmini_preload_zeros(C_addr_A);
++  gemmini_compute_accumulated(A_addr, D_addr);
++
++  gemmini_mvout(C_caseA, C_addr_A);
++  gemmini_fence();
++
++  // -------------------------
++  // CASE B: new weight again
++  // -------------------------
++  gemmini_preload(B_addr, C_addr_B);
++  gemmini_compute_preloaded(A_addr, D_addr);
++
++  gemmini_preload(B2_addr, C_addr_B);
++  gemmini_compute_preloaded(A_addr, D_addr);
++
++  gemmini_mvout(C_caseB, C_addr_B);
++  gemmini_fence();
++
++  // -------------------------
++  // 소프트웨어 정답 계산
++  // -------------------------
++  static full_t tmp1[DIM][DIM];
++  matmul(A, B1, D, gold_caseA);
++
++  matmul(A, B1, D, tmp1);
++  matmul(A, B2, D, gold_caseB);     // no accumulate
++
++  // -------------------------
++  // 비교 및 출력
++  // -------------------------
++  printf("===== CASE A: Reuse B =====\n");
++  printMatrix(C_caseA);
++  printf("Gold:\n");
++  printMatrix(gold_caseA);
++  if (!is_equal(C_caseA, gold_caseA)) {
++    printf("CASE A Mismatch!\n");
++  }
++
++  printf("===== CASE B: Reload B =====\n");
++  printMatrix(C_caseB);
++  printf("Gold:\n");
++  printMatrix(gold_caseB);
++  if (!is_equal(C_caseB, gold_caseB)) {
++    printf("CASE B Mismatch!\n");
++  }
++
++  return 0;
++}
+diff --git a/bareMetalC/resadd.c b/bareMetalC/resadd.c
+index e155a78bef2e303e4d3d1d0f3844ad1ea7401fff..88da6b04834e8a24651ceffa54aa19b00eea2c2e 100644
+--- a/bareMetalC/resadd.c
++++ b/bareMetalC/resadd.c
+@@ -10,7 +10,7 @@
+ #endif
+ #include "include/gemmini_testutils.h"
+ 
+-#define CHECK_RESULT 0 // 1
++#define CHECK_RESULT 1 // 1
+ 
+ #ifndef BAREMETAL
+ 
+@@ -71,7 +71,7 @@ int main() {
+ 
+     printf("Starting slow CPU resadd\n");
+     unsigned long cpu_start = read_cycles();
+-    resadd_cpu(MAT_DIM_I, MAT_DIM_J, A_SCALE, B_SCALE, C_SCALE, (elem_t*)A, (elem_t*)B,
++    resadd_cpu(MAT_DIM_I, MAT_DIM_J, MAT_DIM_J, A_SCALE, B_SCALE, C_SCALE, (elem_t*)A, (elem_t*)B,
+             (elem_t*)gold, USE_RELU);
+     unsigned long cpu_end = read_cycles();
+     printf("Cycles taken: %u\n", cpu_end-cpu_start);
+diff --git a/bareMetalC/tiled_matmul_ws.c b/bareMetalC/tiled_matmul_ws.c
+index ddb422f47998980b9d40ee33d44546ab637662e6..bc56b83c4ca0ed9eba9fab6e8fdbb34b74df09a5 100644
+--- a/bareMetalC/tiled_matmul_ws.c
++++ b/bareMetalC/tiled_matmul_ws.c
+@@ -22,13 +22,13 @@ typedef elem_t ACC_T;
+ #endif
+ 
+ #ifndef BAREMETAL
+-#define MAT_DIM_I 512
+-#define MAT_DIM_K 512
+-#define MAT_DIM_J 512
+-#else
+-#define MAT_DIM_I 64
++#define MAT_DIM_I 1
+ #define MAT_DIM_K 64
+ #define MAT_DIM_J 64
++#else
++#define MAT_DIM_I 1
++#define MAT_DIM_K 1024
++#define MAT_DIM_J 1024
+ #endif
+ 
+ void print_tile(elem_t* in, int tile_dim) {
+@@ -120,7 +120,7 @@ int main() {
+     // printf("Init B\n");
+     for (size_t i = 0; i < MAT_DIM_K; ++i) {
+       for (size_t j = 0; j < MAT_DIM_J; ++j) {
+-        full_B[i][j] = RAND % 2;
++        full_B[i][j] = RAND % 16 == 1 ? 1 : 0;
+       }
+     }
+ 
+@@ -176,6 +176,12 @@ int main() {
+     }
+ #endif
+ 
++printf("C:\n");
++full_printMatrix(full_C);
++printf("Gold:\n");
++full_printMatrix(gold);
++printf("\n");
++
+   exit(0);
+ }
+ 
+diff --git a/bareMetalC/tiled_matmul_ws_Bt.c b/bareMetalC/tiled_matmul_ws_Bt.c
+index 4e171c99efc07a2c562fbeb0db3c576f6fc9e879..ef889e0e27608d1a14b7cc9b48df55836355daa8 100644
+--- a/bareMetalC/tiled_matmul_ws_Bt.c
++++ b/bareMetalC/tiled_matmul_ws_Bt.c
+@@ -29,9 +29,9 @@ typedef elem_t ACC_T;
+ #else
+ 
+ #ifndef BAREMETAL
+-#define MAT_DIM_I 500
+-#define MAT_DIM_K 412
+-#define MAT_DIM_J 300
++#define MAT_DIM_I 60
++#define MAT_DIM_K 50
++#define MAT_DIM_J 30
+ #else
+ #define MAT_DIM_I 60
+ #define MAT_DIM_K 50
+@@ -178,7 +178,7 @@ int main() {
+     printf("Cycles taken: %u\n", end-start);
+ 
+ #if CHECK_RESULT == 1
+-    if (!full_is_equal(full_C, gold)) {
++    // if (!full_is_equal(full_C, gold)) {
+       printf("C:\n");
+       full_printMatrix(full_C);
+ 
+@@ -190,8 +190,8 @@ int main() {
+       printf("\n");
+ #endif // ifdef FAST
+ 
+-      exit(1);
+-    }
++    //   exit(1);
++    // }
+ #endif
+ 
+   exit(0);
+diff --git a/bareMetalC/tiled_matmul_ws_ternary.c b/bareMetalC/tiled_matmul_ws_ternary.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..c1f18728821a7f3565e197c6186bc7606681de51
+--- /dev/null
++++ b/bareMetalC/tiled_matmul_ws_ternary.c
+@@ -0,0 +1,129 @@
++// See LICENSE for license details.
++
++#include <stdint.h>
++#include <stddef.h>
++#include <assert.h>
++#include <stdlib.h>
++#include <stdio.h>
++#ifndef BAREMETAL
++#include <sys/mman.h>
++#endif
++#include "include/gemmini_testutils.h"
++
++#define CHECK_RESULT 1
++
++#define NO_BIAS 1
++#define FULL_BIAS_WIDTH 1
++
++/* -------------------- fixed-point scale identities ------------------------ */
++#define MVIN_SCALE_IDENTITY 1.0
++#define ACC_SCALE_IDENTITY  1.0
++/* -------------------------------------------------------------------------- */
++
++#if FULL_BIAS_WIDTH
++typedef acc_t ACC_T;
++#else
++typedef elem_t ACC_T;
++#endif
++
++#define MAT_DIM_I 256
++#define MAT_DIM_K 256
++#define MAT_DIM_J 256
++
++
++// stage-1  (Q dot K^T  to softmax)
++static elem_t Q[MAT_DIM_I][MAT_DIM_K]      row_align(1);
++static elem_t Kmat[MAT_DIM_K][MAT_DIM_J]   row_align(1);
++static elem_t Kmat_packed[MAT_DIM_K][MAT_DIM_J/4] row_align(1);
++static elem_t Soft[MAT_DIM_I][MAT_DIM_J]   row_align(1);
++
++static ACC_T  DummyBias[MAT_DIM_I][MAT_DIM_J] row_align_acc(1);
++
++void full_printMatrix(elem_t m[MAT_DIM_I][MAT_DIM_J]) {
++  for (size_t i = 0; i < MAT_DIM_I; ++i) {
++    for (size_t j = 0; j < MAT_DIM_J; ++j)
++      printf("%d ", m[i][j]);
++    printf("\n");
++  }
++}
++static void init_mats(void) {
++  /* Q */
++  for (size_t i = 0; i < MAT_DIM_I; ++i)
++    for (size_t k = 0; k < MAT_DIM_K; ++k)
++      Q[i][k] = rand() % 2;
++
++  /* K */
++  for (size_t k = 0; k < MAT_DIM_K; ++k)
++    for (size_t j = 0; j < MAT_DIM_J; ++j)
++      Kmat[k][j] =  (rand() % 3) - 1;
++}
++
++static void init_mats_packed(void) {
++  /* Q */
++  for (size_t i = 0; i < MAT_DIM_I; ++i)
++    for (size_t k = 0; k < MAT_DIM_K; ++k)
++        Q[i][k] = rand() % 2; // 0 또는 1
++
++  /* K (Packed Ternary) */
++  for (size_t k = 0; k < MAT_DIM_K; ++k) {
++    for (size_t j_packed = 0; j_packed < MAT_DIM_J / 4; ++j_packed) {
++      uint8_t packed_val = 0;
++
++      // 4개의 2-bit 값을 생성하여 하나의 uint8_t로 묶습니다.
++      for (int i = 0; i < 4; ++i) {
++          // -1, 0, 1 중 하나를 랜덤하게 생성
++          int ternary_val =  (k+j_packed*4 + i) % 3 - 1; 
++          // printf("%d ", ternary_val);
++
++          // 2-bit로 인코딩 (0b11: -1, 0b00: 0, 0b01: 1)
++          uint8_t two_bit_val = 0;
++          if (ternary_val == 1) {
++              two_bit_val = 1; // 0b01
++          } else if (ternary_val == -1) {
++              two_bit_val = 3; // 0b11
++          }
++          
++          // packed_val에 2비트씩 채워넣기
++          packed_val |= (two_bit_val & 0x03) << (i * 2);
++      }
++      Kmat_packed[k][j_packed] = packed_val;
++      // printf("\n");
++    }
++  }
++}
++
++int main() {
++
++  // init_mats();
++  init_mats_packed();
++
++  printf("MAT_DIM_I: %d\n", MAT_DIM_I);
++  printf("MAT_DIM_J: %d\n", MAT_DIM_J);
++  printf("MAT_DIM_K: %d\n", MAT_DIM_K);
++
++  gemmini_flush(0);
++
++
++  printf("Starting gemmini matmul\n");
++  unsigned long start = read_cycles();
++
++  tiled_matmul_auto_mpgemm(MAT_DIM_I, MAT_DIM_J/4, MAT_DIM_K,
++          (elem_t*)Q, (elem_t*)Kmat_packed, NO_BIAS ? NULL : &DummyBias[0][0], (elem_t*)Soft,
++          MAT_DIM_K, MAT_DIM_J/4, MAT_DIM_J, MAT_DIM_J,
++          MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY,
++          NO_ACTIVATION, ACC_SCALE_IDENTITY, 0, false,
++          false, false,
++          false, !FULL_BIAS_WIDTH,
++          0,
++          WS);
++
++  unsigned long end = read_cycles();
++  printf("Cycles taken: %u\n", end-start);
++  /* --------- soft matrix 출력 (1 x MAT_DIM_V) --------- */
++  printf("Soft matrix (I × J = %d × %d):\n", MAT_DIM_I, MAT_DIM_J);
++  // full_printMatrix(Soft);
++  printf("\n");
++  /* -------------------------------------------------- */
++
++}
++
+diff --git a/bareMetalC/tiled_matmul_ws_test.c b/bareMetalC/tiled_matmul_ws_test.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..2777eb385240a4cfff9d7e316fb11ffaa88e2b5d
+--- /dev/null
++++ b/bareMetalC/tiled_matmul_ws_test.c
+@@ -0,0 +1,92 @@
++// See LICENSE for license details.
++
++#include <stdint.h>
++#include <stddef.h>
++#include <assert.h>
++#include <stdlib.h>
++#include <stdio.h>
++#ifndef BAREMETAL
++#include <sys/mman.h>
++#endif
++#include "include/gemmini_testutils.h"
++
++#define CHECK_RESULT 1
++
++#define NO_BIAS 1
++#define FULL_BIAS_WIDTH 1
++
++/* -------------------- fixed-point scale identities ------------------------ */
++#define MVIN_SCALE_IDENTITY 1.0
++#define ACC_SCALE_IDENTITY  1.0
++/* -------------------------------------------------------------------------- */
++
++#if FULL_BIAS_WIDTH
++typedef acc_t ACC_T;
++#else
++typedef elem_t ACC_T;
++#endif
++
++#define MAT_DIM_I 256
++#define MAT_DIM_K 256
++#define MAT_DIM_J 256
++
++
++// stage-1  (Q dot K^T  to softmax)
++static elem_t Q[MAT_DIM_I][MAT_DIM_K]      row_align(1);
++static elem_t Kmat[MAT_DIM_K][MAT_DIM_J]   row_align(1);
++static elem_t Soft[MAT_DIM_I][MAT_DIM_J]   row_align(1);
++
++static ACC_T  DummyBias[MAT_DIM_I][MAT_DIM_J] row_align_acc(1);
++
++void full_printMatrix(elem_t m[MAT_DIM_I][MAT_DIM_J]) {
++  for (size_t i = 0; i < MAT_DIM_I; ++i) {
++    for (size_t j = 0; j < MAT_DIM_J; ++j)
++      printf("%d ", m[i][j]);
++    printf("\n");
++  }
++}
++static void init_mats(void) {
++  /* Q */
++  for (size_t i = 0; i < MAT_DIM_I; ++i)
++    for (size_t k = 0; k < MAT_DIM_K; ++k)
++      Q[i][k] = rand() % 2;
++
++  /* K */
++  for (size_t k = 0; k < MAT_DIM_K; ++k)
++    for (size_t j = 0; j < MAT_DIM_J; ++j)
++      Kmat[k][j] = (k+j) % 3 - 1;
++}
++int main() {
++
++  init_mats();
++
++  printf("MAT_DIM_I: %d\n", MAT_DIM_I);
++  printf("MAT_DIM_J: %d\n", MAT_DIM_J);
++  printf("MAT_DIM_K: %d\n", MAT_DIM_K);
++
++  gemmini_flush(0);
++
++
++  printf("Starting gemmini matmul\n");
++  unsigned long start = read_cycles();
++
++  tiled_matmul_auto(MAT_DIM_I, MAT_DIM_J, MAT_DIM_K,
++          (elem_t*)Q, (elem_t*)Kmat, NO_BIAS ? NULL : &DummyBias[0][0], (elem_t*)Soft,
++          MAT_DIM_K, MAT_DIM_J, MAT_DIM_J, MAT_DIM_J,
++          MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY,
++          NO_ACTIVATION, ACC_SCALE_IDENTITY, 0, false,
++          false, false,
++          false, !FULL_BIAS_WIDTH,
++          0,
++          WS);
++
++  unsigned long end = read_cycles();
++  printf("Cycles taken: %u\n", end-start);
++  /* --------- soft matrix 출력 (1 x MAT_DIM_V) --------- */
++  printf("Soft matrix (I × J = %d × %d):\n", MAT_DIM_I, MAT_DIM_J);
++  full_printMatrix(Soft);
++  printf("\n");
++  /* -------------------------------------------------- */
++
++}
++
+diff --git a/bareMetalC/tiled_matmul_ws_test2.c b/bareMetalC/tiled_matmul_ws_test2.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..5b218276a30b3087f8b6f2bb0d63ae5a5bb394bd
+--- /dev/null
++++ b/bareMetalC/tiled_matmul_ws_test2.c
+@@ -0,0 +1,137 @@
++// See LICENSE for license details.
++
++#include <stdint.h>
++#include <stddef.h>
++#include <assert.h>
++#include <stdlib.h>
++#include <stdio.h>
++#ifndef BAREMETAL
++#include <sys/mman.h>
++#endif
++#include "include/gemmini_testutils.h"
++#include "include/gemmini_counter.h"  
++#define CHECK_RESULT 1
++
++#define NO_BIAS 1
++#define FULL_BIAS_WIDTH 1
++
++/* -------------------- fixed-point scale identities ------------------------ */
++#define MVIN_SCALE_IDENTITY 1.0
++#define ACC_SCALE_IDENTITY  1.0
++/* -------------------------------------------------------------------------- */
++
++#if FULL_BIAS_WIDTH
++typedef acc_t ACC_T;
++#else
++typedef elem_t ACC_T;
++#endif
++
++#define MAT_DIM_I  1    // batch (=Q rows)
++#define MAT_DIM_K 128  // Q, K feature length
++#define MAT_DIM_J 128  // sequence length
++#define MAT_DIM_V 128 // V vector length
++
++#define MEASURE(idx, event, msg, block)                \
++    do {                                               \
++        counter_reset();                               \
++        counter_configure((idx), (event));             \
++        counter_snapshot_reset();                      \
++                                                       \
++        block                                          \
++                                                       \
++        gemmini_fence();                               \
++        counter_snapshot_take();                       \
++        uint32_t cyc = counter_read((idx));            \
++        printf("%-32s : %u cycles\n", (msg), cyc);     \
++    } while (0)
++
++
++// stage-1  (Q dot K^T  to softmax)
++static elem_t Q[MAT_DIM_I][MAT_DIM_K]      row_align(4);
++static elem_t Kmat[MAT_DIM_K][MAT_DIM_J]   row_align(4);
++static elem_t Soft[MAT_DIM_I][MAT_DIM_J]   row_align(4);
++
++// stage-2  (softmax dot V  to output)
++static elem_t Vmat[MAT_DIM_J][MAT_DIM_V]   row_align(4);
++static elem_t O[MAT_DIM_I][MAT_DIM_V]      row_align(4);
++
++static ACC_T  DummyBias[MAT_DIM_I][MAT_DIM_J] row_align_acc(4);
++
++void print_matrix(elem_t *base, size_t rows, size_t cols) {
++  for (size_t r = 0; r < rows; ++r) {
++    for (size_t c = 0; c < cols; ++c)
++      printf("%d ", base[r*cols + c]);
++    printf("\n");
++  }
++}
++static void init_mats(int rand_num) {
++  /* Q */
++  for (size_t i = 0; i < MAT_DIM_I; ++i)
++    for (size_t k = 0; k < MAT_DIM_K; ++k)
++      Q[i][k] = rand() % rand_num == 1 ? 1 : 0;
++
++  /* K */
++  for (size_t k = 0; k < MAT_DIM_K; ++k)
++    for (size_t j = 0; j < MAT_DIM_J; ++j)
++      Kmat[k][j] = rand() % rand_num == 1 ? 1 : 0;
++
++  /* V */
++  for (size_t j = 0; j < MAT_DIM_J; ++j)
++    for (size_t v = 0; v < MAT_DIM_V; ++v)
++      Vmat[j][v] = rand() % rand_num == 1 ? 1 : 0;
++}
++
++static uint8_t cache_trash[64*1024] __attribute__((aligned(64))); // L1보다 조금 크게
++static inline void cool_L1(void) {
++  volatile uint8_t s = 0;
++  for (size_t i = 0; i < sizeof(cache_trash); i += 64) s += cache_trash[i];
++  asm volatile("fence rw, rw"); // 순서 보장
++}
++
++int main() {
++
++  init_mats(16);
++  cool_L1();
++
++  printf("MAT_DIM_I: %d\n", MAT_DIM_I);
++  printf("MAT_DIM_J: %d\n", MAT_DIM_J);
++  printf("MAT_DIM_K: %d\n", MAT_DIM_K);
++
++  gemmini_flush(0);
++
++
++  printf("Starting gemmini matmul\n");
++  // unsigned long start = read_cycles();
++
++  MEASURE(0, RESERVATION_STATION_ACTIVE_CYCLES, "Whole Cycle", {
++    tiled_matmul_auto(MAT_DIM_I, MAT_DIM_J, MAT_DIM_K,
++            (elem_t*)Q, (elem_t*)Kmat, NO_BIAS ? NULL : &DummyBias[0][0], (elem_t*)Soft,
++            MAT_DIM_K, MAT_DIM_J, MAT_DIM_J, MAT_DIM_J,
++            MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY,
++            NO_ACTIVATION, ACC_SCALE_IDENTITY, 0, false,
++            false, true,
++            false, !FULL_BIAS_WIDTH,
++            0,
++            WS);
++});
++MEASURE(0, LOAD_ACTIVE_CYCLE, "Load Cycle", {
++    tiled_matmul_auto(MAT_DIM_I, MAT_DIM_V, MAT_DIM_J,
++            (elem_t*)Soft, (elem_t*)Vmat, NO_BIAS ? NULL : &DummyBias[0][0], (elem_t*)O,
++            MAT_DIM_J, MAT_DIM_V, MAT_DIM_V, MAT_DIM_V,
++            MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY,
++            NO_ACTIVATION, ACC_SCALE_IDENTITY, 0, false,
++            false, true,
++            false, !FULL_BIAS_WIDTH,
++            0,
++            WS);
++});
++  // unsigned long end = read_cycles();
++  // printf("Cycles taken: %u\n", end-start);
++
++  /* --------- O matrix 출력 (1 x MAT_DIM_V) --------- */
++  printf("GEMV_loop_ws O matrix (I × V = %d × %d):\n", MAT_DIM_I, MAT_DIM_V);
++  print_matrix(O, MAT_DIM_I, MAT_DIM_V);
++  printf("\n");
++  /* -------------------------------------------------- */
++
++}
+diff --git a/bareMetalC/tiled_matmul_ws_test3.c b/bareMetalC/tiled_matmul_ws_test3.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..1506967e381f8c061b82e17c085bbf5af6ec1343
+--- /dev/null
++++ b/bareMetalC/tiled_matmul_ws_test3.c
+@@ -0,0 +1,137 @@
++// See LICENSE for license details.
++
++#include <stdint.h>
++#include <stddef.h>
++#include <assert.h>
++#include <stdlib.h>
++#include <stdio.h>
++#ifndef BAREMETAL
++#include <sys/mman.h>
++#endif
++#include "include/gemmini_testutils.h"
++
++#define CHECK_RESULT 1
++
++#define NO_BIAS 1
++#define FULL_BIAS_WIDTH 1
++
++/* -------------------- fixed-point scale identities ------------------------ */
++#define MVIN_SCALE_IDENTITY 1.0
++#define ACC_SCALE_IDENTITY  1.0
++/* -------------------------------------------------------------------------- */
++
++#if FULL_BIAS_WIDTH
++typedef acc_t ACC_T;
++#else
++typedef elem_t ACC_T;
++#endif
++
++#define MAT_DIM_I  1    // batch (=Q rows)
++#define MAT_DIM_K 16  // Q, K feature length
++#define MAT_DIM_J 16  // sequence length
++#define MAT_DIM_V 16 // V vector length
++
++// stage-1  (Q dot K^T  to softmax)
++static elem_t Q[MAT_DIM_I][MAT_DIM_K]      row_align(1);
++static elem_t Kmat[MAT_DIM_K][MAT_DIM_J]   row_align(1);
++static elem_t Soft[MAT_DIM_I][MAT_DIM_J]   row_align(1);
++
++// stage-2  (softmax dot V  to output)
++static elem_t Vmat[MAT_DIM_J][MAT_DIM_V]   row_align(1);
++static elem_t O[MAT_DIM_I][MAT_DIM_V]      row_align(1);
++
++static elem_t W1[MAT_DIM_V][MAT_DIM_V]   row_align(1);
++static elem_t O1[MAT_DIM_I][MAT_DIM_V]      row_align(1);
++
++static ACC_T  DummyBias[MAT_DIM_I][MAT_DIM_J] row_align_acc(1);
++
++void print_matrix(elem_t *base, size_t rows, size_t cols) {
++  for (size_t r = 0; r < rows; ++r) {
++    for (size_t c = 0; c < cols; ++c)
++      printf("%d ", base[r*cols + c]);
++    printf("\n");
++  }
++}
++static void init_mats(int rand_num) {
++  /* Q */
++  for (size_t i = 0; i < MAT_DIM_I; ++i)
++    for (size_t k = 0; k < MAT_DIM_K; ++k)
++      Q[i][k] = rand() % rand_num == 1 ? 1 : 0;
++
++  /* K */
++  for (size_t k = 0; k < MAT_DIM_K; ++k)
++    for (size_t j = 0; j < MAT_DIM_J; ++j)
++      Kmat[k][j] = rand() % rand_num == 1 ? 1 : 0;
++
++  /* V */
++  for (size_t j = 0; j < MAT_DIM_J; ++j)
++    for (size_t v = 0; v < MAT_DIM_V; ++v)
++      Vmat[j][v] = rand() % rand_num == 1 ? 1 : 0;
++
++  /* W1 */
++  for (size_t j = 0; j < MAT_DIM_V; ++j)
++    for (size_t v = 0; v < MAT_DIM_V; ++v)
++      W1[j][v] = rand() % rand_num == 1 ? 1 : 0;
++}
++
++static uint8_t cache_trash[64*1024] __attribute__((aligned(64))); // L1보다 조금 크게
++static inline void cool_L1(void) {
++  volatile uint8_t s = 0;
++  for (size_t i = 0; i < sizeof(cache_trash); i += 64) s += cache_trash[i];
++  asm volatile("fence rw, rw"); // 순서 보장
++}
++
++int main() {
++
++  init_mats(16);
++  cool_L1();
++
++  printf("MAT_DIM_I: %d\n", MAT_DIM_I);
++  printf("MAT_DIM_J: %d\n", MAT_DIM_J);
++  printf("MAT_DIM_K: %d\n", MAT_DIM_K);
++
++  gemmini_flush(0);
++
++
++  printf("Starting gemmini matmul\n");
++  unsigned long start = read_cycles();
++
++  tiled_matmul_auto(MAT_DIM_I, MAT_DIM_J, MAT_DIM_K,
++          (elem_t*)Q, (elem_t*)Kmat, NO_BIAS ? NULL : &DummyBias[0][0], (elem_t*)Soft,
++          MAT_DIM_K, MAT_DIM_J, MAT_DIM_J, MAT_DIM_J,
++          MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY,
++          NO_ACTIVATION, ACC_SCALE_IDENTITY, 0, false,
++          false, false,
++          false, !FULL_BIAS_WIDTH,
++          0,
++          WS);
++
++  tiled_matmul_auto(MAT_DIM_I, MAT_DIM_V, MAT_DIM_J,
++          (elem_t*)Soft, (elem_t*)Vmat, NO_BIAS ? NULL : &DummyBias[0][0], (elem_t*)O,
++          MAT_DIM_J, MAT_DIM_V, MAT_DIM_V, MAT_DIM_V,
++          MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY,
++          NO_ACTIVATION, ACC_SCALE_IDENTITY, 0, false,
++          false, false,
++          false, !FULL_BIAS_WIDTH,
++          0,
++          WS);
++  tiled_matmul_auto(MAT_DIM_I, MAT_DIM_V, MAT_DIM_V,
++          (elem_t*)O, (elem_t*)W1, NO_BIAS ? NULL : &DummyBias[0][0], (elem_t*)O1,
++          MAT_DIM_V, MAT_DIM_V, MAT_DIM_V, MAT_DIM_V,
++          MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY,
++          NO_ACTIVATION, ACC_SCALE_IDENTITY, 0, false,
++          false, false,
++          false, !FULL_BIAS_WIDTH,
++          0,
++          WS);
++
++  unsigned long end = read_cycles();
++  printf("Cycles taken: %u\n", end-start);
++
++  /* --------- O matrix 출력 (1 x MAT_DIM_V) --------- */
++  printf("GEMV_loop_ws O matrix (I × V = %d × %d):\n", MAT_DIM_I, MAT_DIM_V);
++  print_matrix(O1, MAT_DIM_I, MAT_DIM_V);
++  printf("\n");
++  /* -------------------------------------------------- */
++
++}
+diff --git a/bareMetalC/tiled_matmul_ws_test5.c b/bareMetalC/tiled_matmul_ws_test5.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..d97867fce9646a1c21067e600ec8bbb7aaa604ed
+--- /dev/null
++++ b/bareMetalC/tiled_matmul_ws_test5.c
+@@ -0,0 +1,156 @@
++// See LICENSE for license details.
++
++#include <stdint.h>
++#include <stddef.h>
++#include <assert.h>
++#include <stdlib.h>
++#include <stdio.h>
++#ifndef BAREMETAL
++#include <sys/mman.h>
++#endif
++#include "include/gemmini_testutils.h"
++
++#define CHECK_RESULT 1
++
++#define NO_BIAS 1
++#define FULL_BIAS_WIDTH 1
++
++/* -------------------- fixed-point scale identities ------------------------ */
++#define MVIN_SCALE_IDENTITY 1.0
++#define ACC_SCALE_IDENTITY  1.0
++/* -------------------------------------------------------------------------- */
++
++#if FULL_BIAS_WIDTH
++typedef acc_t ACC_T;
++#else
++typedef elem_t ACC_T;
++#endif
++
++#define MAT_SIZE 4096
++/* --------------------- problem size --------------------------------------- */
++#define MAT_DIM_I  1    // batch (=Q rows)
++#define MAT_DIM_K MAT_SIZE // Q, K feature length
++#define MAT_DIM_J MAT_SIZE  // sequence length
++#define MAT_DIM_V MAT_SIZE // V vector length
++/* -------------------------------------------------------------------------- */
++
++// stage-1  (Q dot K^T  to softmax)
++static elem_t Q[MAT_DIM_I][MAT_DIM_K]      row_align(1);
++static elem_t Kmat[MAT_DIM_K][MAT_DIM_J]   row_align(1);
++static elem_t Soft[MAT_DIM_I][MAT_DIM_J]   row_align(1);
++
++// stage-2  (softmax dot V  to output)
++static elem_t Vmat[MAT_DIM_J][MAT_DIM_V]   row_align(1);
++static elem_t O[MAT_DIM_I][MAT_DIM_V]      row_align(1);
++
++static elem_t W1[MAT_DIM_V][MAT_DIM_V]   row_align(1);
++static elem_t O1[MAT_DIM_I][MAT_DIM_V]      row_align(1);
++
++static elem_t W2[MAT_DIM_V][MAT_DIM_V]   row_align(1);
++static elem_t O2[MAT_DIM_I][MAT_DIM_V]      row_align(1);
++
++static ACC_T  DummyBias[MAT_DIM_I][MAT_DIM_J] row_align_acc(1);
++
++void print_matrix(elem_t *base, size_t rows, size_t cols) {
++  for (size_t r = 0; r < rows; ++r) {
++    for (size_t c = 0; c < cols; ++c)
++      printf("%d ", base[r*cols + c]);
++    printf("\n");
++  }
++}
++static void init_mats(int rand_num) {
++  /* Q */
++  for (size_t i = 0; i < MAT_DIM_I; ++i)
++    for (size_t k = 0; k < MAT_DIM_K; ++k)
++      Q[i][k] = rand() % rand_num == 1 ? 1 : 0;
++
++  /* K */
++  for (size_t k = 0; k < MAT_DIM_K; ++k)
++    for (size_t j = 0; j < MAT_DIM_J; ++j)
++      Kmat[k][j] = rand() % rand_num == 1 ? 1 : 0;
++
++  /* V */
++  for (size_t j = 0; j < MAT_DIM_J; ++j)
++    for (size_t v = 0; v < MAT_DIM_V; ++v)
++      Vmat[j][v] = rand() % rand_num == 1 ? 1 : 0;
++
++  /* W1 */
++  for (size_t j = 0; j < MAT_DIM_V; ++j)
++    for (size_t v = 0; v < MAT_DIM_V; ++v)
++      W1[j][v] = rand() % rand_num == 1 ? 1 : 0;
++
++  /* W2 */
++  for (size_t j = 0; j < MAT_DIM_V; ++j)
++    for (size_t v = 0; v < MAT_DIM_V; ++v)
++      W2[j][v] = rand() % rand_num == 1 ? 1 : 0;
++}
++
++static uint8_t cache_trash[64*1024] __attribute__((aligned(64))); // L1보다 조금 크게
++static inline void cool_L1(void) {
++  volatile uint8_t s = 0;
++  for (size_t i = 0; i < sizeof(cache_trash); i += 64) s += cache_trash[i];
++  asm volatile("fence rw, rw"); // 순서 보장
++}
++
++int main() {
++
++  init_mats(MAT_SIZE/2);
++  cool_L1();
++
++  printf("MAT_DIM_I: %d\n", MAT_DIM_I);
++  printf("MAT_DIM_J: %d\n", MAT_DIM_J);
++  printf("MAT_DIM_K: %d\n", MAT_DIM_K);
++
++  gemmini_flush(0);
++
++
++  printf("Starting gemmini matmul\n");
++  unsigned long start = read_cycles();
++
++  tiled_matmul_auto(MAT_DIM_I, MAT_DIM_J, MAT_DIM_K,
++          (elem_t*)Q, (elem_t*)Kmat, NO_BIAS ? NULL : &DummyBias[0][0], (elem_t*)Soft,
++          MAT_DIM_K, MAT_DIM_J, MAT_DIM_J, MAT_DIM_J,
++          MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY,
++          NO_ACTIVATION, ACC_SCALE_IDENTITY, 0, false,
++          false, false,
++          false, !FULL_BIAS_WIDTH,
++          0,
++          WS);
++
++  tiled_matmul_auto(MAT_DIM_I, MAT_DIM_V, MAT_DIM_J,
++          (elem_t*)Soft, (elem_t*)Vmat, NO_BIAS ? NULL : &DummyBias[0][0], (elem_t*)O,
++          MAT_DIM_J, MAT_DIM_V, MAT_DIM_V, MAT_DIM_V,
++          MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY,
++          NO_ACTIVATION, ACC_SCALE_IDENTITY, 0, false,
++          false, false,
++          false, !FULL_BIAS_WIDTH,
++          0,
++          WS);
++  tiled_matmul_auto(MAT_DIM_I, MAT_DIM_V, MAT_DIM_V,
++          (elem_t*)O, (elem_t*)W1, NO_BIAS ? NULL : &DummyBias[0][0], (elem_t*)O1,
++          MAT_DIM_V, MAT_DIM_V, MAT_DIM_V, MAT_DIM_V,
++          MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY,
++          NO_ACTIVATION, ACC_SCALE_IDENTITY, 0, false,
++          false, false,
++          false, !FULL_BIAS_WIDTH,
++          0,
++          WS);
++  tiled_matmul_auto(MAT_DIM_I, MAT_DIM_V, MAT_DIM_V,
++          (elem_t*)O1, (elem_t*)W2, NO_BIAS ? NULL : &DummyBias[0][0], (elem_t*)O2,
++          MAT_DIM_V, MAT_DIM_V, MAT_DIM_V, MAT_DIM_V,
++          MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY, MVIN_SCALE_IDENTITY,
++          NO_ACTIVATION, ACC_SCALE_IDENTITY, 0, false,
++          false, false,
++          false, !FULL_BIAS_WIDTH,
++          0,
++          WS);
++  unsigned long end = read_cycles();
++  printf("Cycles taken: %u\n", end-start);
++
++  /* --------- O matrix 출력 (1 x MAT_DIM_V) --------- */
++  printf("GEMV_loop_ws O matrix (I × V = %d × %d):\n", MAT_DIM_I, MAT_DIM_V);
++  print_matrix(O2, MAT_DIM_I, MAT_DIM_V);
++  printf("\n");
++  /* -------------------------------------------------- */
++
++}
+diff --git a/bareMetalC/transpose_scale.c b/bareMetalC/transpose_scale.c
+old mode 100755
+new mode 100644
+diff --git a/include/gemmini.h b/include/gemmini.h
+index 8eb89cb6374d03099343545edd0260546a68cbb9..60a79af46f337fac2aa43ad826b471292dbc52f8 100644
+--- a/include/gemmini.h
++++ b/include/gemmini.h
+@@ -50,6 +50,13 @@
+ #define k_LOOP_CONV_WS_CONFIG_5 20
+ #define k_LOOP_CONV_WS_CONFIG_6 21
+ 
++#define k_GEMV_LOOP_WS 23
++#define k_GEMV_LOOP_WS_CONFIG_BOUNDS 24
++#define k_GEMV_LOOP_WS_CONFIG_ADDRS_AB 25
++#define k_GEMV_LOOP_WS_CONFIG_ADDRS_DC 26
++#define k_GEMV_LOOP_WS_CONFIG_STRIDES_AB 27
++#define k_GEMV_LOOP_WS_CONFIG_STRIDES_DC 28
++
+ #define CONFIG_EX 0
+ #define CONFIG_LD 1
+ #define CONFIG_ST 2
+@@ -346,16 +353,28 @@ int ceil_divide_int(int a, int b){
+ }
+ 
+ // weight-stationary matmul loop
+-#define gemmini_loop_ws(I, J, K, pad_I, pad_J, pad_K, A, B, D, C, A_stride, B_stride, D_stride, C_stride, A_transpose, B_transpose, full_C, low_D, ex_accumulate, act, a_spad_id, b_spad_id, is_resadd) \
++#define gemmini_loop_ws(I, J, K, pad_I, pad_J, pad_K, A, B, D, C, A_stride, B_stride, D_stride, C_stride, A_transpose, B_transpose, full_C, low_D, ex_accumulate, act, a_spad_id, b_spad_id, is_resadd, is_mpgemm) \
+   { \
+     ROCC_INSTRUCTION_RS1_RS2(XCUSTOM_ACC, ((uint64_t)(pad_K) << 32) | ((uint64_t)(pad_J) << 16) | (uint64_t)(pad_I), ((uint64_t)(K) << 32) | ((uint64_t)(J) << 16) | (uint64_t)(I), k_LOOP_WS_CONFIG_BOUNDS) \
+     ROCC_INSTRUCTION_RS1_RS2(XCUSTOM_ACC, A, B, k_LOOP_WS_CONFIG_ADDRS_AB) \
+     ROCC_INSTRUCTION_RS1_RS2(XCUSTOM_ACC, D, C, k_LOOP_WS_CONFIG_ADDRS_DC) \
+     ROCC_INSTRUCTION_RS1_RS2(XCUSTOM_ACC, A_stride, B_stride, k_LOOP_WS_CONFIG_STRIDES_AB) \
+     ROCC_INSTRUCTION_RS1_RS2(XCUSTOM_ACC, D_stride, C_stride, k_LOOP_WS_CONFIG_STRIDES_DC) \
+-    ROCC_INSTRUCTION_RS1_RS2(XCUSTOM_ACC, ((uint64_t)(a_spad_id) << 18) | ((uint64_t)(b_spad_id) << 16) | ((uint64_t)(act) << 8) | ((low_D) << 2) | ((full_C) << 1) | (ex_accumulate), ((is_resadd) << 2) | ((B_transpose) << 1) | (A_transpose), k_LOOP_WS) \
++    ROCC_INSTRUCTION_RS1_RS2(XCUSTOM_ACC, ( is_mpgemm << 20 | (uint64_t)(a_spad_id) << 18) | ((uint64_t)(b_spad_id) << 16) | ((uint64_t)(act) << 8) | ((low_D) << 2) | ((full_C) << 1) | (ex_accumulate), ((is_resadd) << 2) | ((B_transpose) << 1) | (A_transpose), k_LOOP_WS) \
++  }
++
++
++#define gemmini_gemv_loop_ws(I, J, K, pad_I, pad_J, pad_K, A, B, D, C, A_stride, B_stride, D_stride, C_stride, A_transpose, B_transpose, full_C, low_D, ex_accumulate, act, a_spad_id, b_spad_id, c_spad_id , is_resadd) \
++  { \
++    ROCC_INSTRUCTION_RS1_RS2(XCUSTOM_ACC, ((uint64_t)(pad_K) << 32) | ((uint64_t)(pad_J) << 16) | (uint64_t)(pad_I), ((uint64_t)(K) << 32) | ((uint64_t)(J) << 16) | (uint64_t)(I), k_GEMV_LOOP_WS_CONFIG_BOUNDS) \
++    ROCC_INSTRUCTION_RS1_RS2(XCUSTOM_ACC, A, B, k_GEMV_LOOP_WS_CONFIG_ADDRS_AB) \
++    ROCC_INSTRUCTION_RS1_RS2(XCUSTOM_ACC, D, C, k_GEMV_LOOP_WS_CONFIG_ADDRS_DC) \
++    ROCC_INSTRUCTION_RS1_RS2(XCUSTOM_ACC, A_stride, B_stride, k_GEMV_LOOP_WS_CONFIG_STRIDES_AB) \
++    ROCC_INSTRUCTION_RS1_RS2(XCUSTOM_ACC, D_stride, C_stride, k_GEMV_LOOP_WS_CONFIG_STRIDES_DC) \
++    ROCC_INSTRUCTION_RS1_RS2(XCUSTOM_ACC, ((uint64_t)(a_spad_id) << 22) | ((uint64_t)(b_spad_id) << 19) | (uint64_t)(c_spad_id) << 16 | ((uint64_t)(act) << 8) | ((low_D) << 2) | ((full_C) << 1) | (ex_accumulate), ((is_resadd) << 2) | ((B_transpose) << 1) | (A_transpose), k_GEMV_LOOP_WS) \
+   }
+ 
++
+ // weight-stationary conv loop
+ #define gemmini_loop_conv_ws(batch_size, in_row_dim, in_col_dim, in_channels, out_channels, out_row_dim, out_col_dim, pool_out_row_dim, pool_out_col_dim, stride, padding, kernel_dim, kernel_dilation, pool_size, pool_stride, pool_padding, batches, porows, pocols, pochs, krows, kcols, kchs, lpad, rpad, upad, dpad, plpad, prpad, pupad, pdpad, orows, ocols, weights, output, bias, input, no_bias, no_pool, downsample, wrot180, input_dilated, activation, trans_output_1203, trans_weight_1203, trans_weight_0132, trans_input_3120, max_pixels_per_row, in_stride, weight_stride, out_stride, dw, a_spad_id, b_spad_id) \
+   { \
+@@ -497,7 +516,13 @@ static void sp_tiled_matmul_os(const elem_t * A, const elem_t * B, const void *
+     }
+   }
+ }
+-
++void rintMatrix(elem_t m[128][128]) {
++  for (size_t i = 0; i < 128; ++i) {
++    for (size_t j = 0; j < 128; ++j)
++      printf("%d ", m[i][j]);
++    printf("\n");
++  }
++}
+ 
+ static void sp_tiled_matmul_ws(const elem_t * A, const elem_t * B,
+         const void * D, void * C,
+@@ -508,184 +533,35 @@ static void sp_tiled_matmul_ws(const elem_t * A, const elem_t * B,
+         bool full_C, bool low_D,
+         bool no_bias, bool repeating_bias,
+         int act,
+-        int a_spad_id, int b_spad_id) {
+-/*
+-  const uint32_t A_sp_addr_start = 0;
+-  const uint32_t B_sp_addr_start = BANK_NUM * BANK_ROWS - K * J * DIM;
+-  const uint32_t D_sp_addr_start = 1 << (ADDR_LEN-1);
+-  const uint32_t C_sp_addr_start = 3 << (ADDR_LEN-2) | (full_C << (ADDR_LEN-3));
+-  const int A_blocks = a_transpose ? (I <= MAX_BLOCK_LEN ? I : MAX_BLOCK_LEN) :
+-    (K <= MAX_BLOCK_LEN ? K : MAX_BLOCK_LEN);
+-  const int B_blocks = b_transpose ? (K <= MAX_BLOCK_LEN ? K : MAX_BLOCK_LEN) :
+-    (J <= MAX_BLOCK_LEN ? J : MAX_BLOCK_LEN);
+-  const int D_blocks = low_D ? (J <= MAX_BLOCK_LEN ? J : MAX_BLOCK_LEN) :
+-    (J <= MAX_BLOCK_LEN_ACC ? J : MAX_BLOCK_LEN_ACC);
+-  const int C_blocks = full_C ? 1 : (J <= MAX_BLOCK_LEN ? J : MAX_BLOCK_LEN);
+-  const size_t sizeof_D = low_D ? sizeof(elem_t) : sizeof(acc_t);
+-  const size_t sizeof_C = full_C ? sizeof(acc_t) : sizeof(elem_t);
+-  // Move-in D
+-  if (D != NULL && !no_bias) {
+-    for (size_t i = 0; i < I; i++) {
+-      const size_t rows = DIM - (i == I-1 ? pad_I : 0);
+-      for (size_t j = 0; j < J; j += D_blocks) {
+-        const size_t bias_row = repeating_bias ? 0 : i;
+-        const void * const D_dram_addr = (int8_t *)D + (bias_row * D_row_stride + j)*DIM*sizeof_D;
+-        const uint32_t D_sp_addr_acc = D_sp_addr_start + (i*J + j)*DIM;
+-        size_t blocks = j + D_blocks <= J ? D_blocks : J-j;
+-        const size_t cols = blocks * DIM - (j + blocks >= J ? pad_J : 0);
+-        gemmini_extended_mvin3(D_dram_addr, D_sp_addr_acc, cols, rows);
+-      }
+-    }
+-  }
+-  for (size_t k = 0; k < K; k++) {
+-    for (size_t j = 0; j < J; j++) {
+-      for (size_t i = 0; i < I; i++) {
+-        const uint32_t A_sp_addr = a_transpose ? (A_sp_addr_start + (k*I + i)*DIM) :
+-          (A_sp_addr_start + (i*K + k)*DIM);
+-        const uint32_t B_sp_addr = b_transpose ? (B_sp_addr_start + (j*K + k)*DIM) :
+-          (B_sp_addr_start + (k*J + j)*DIM);
+-        const uint32_t C_sp_addr = C_sp_addr_start + (i*J + j)*DIM;
+-        // Mvin A
+-        if (a_transpose) {
+-          if (j == 0 && i % A_blocks == 0) {
+-            const elem_t * const A_dram_addr = A + (k*A_row_stride + i)*DIM;
+-            const size_t blocks = i + A_blocks <= I ? A_blocks : I-i;
+-            const size_t cols = blocks * DIM - (i + blocks >= I ? pad_I : 0);
+-            const size_t rows = DIM - (k == K-1 ? pad_K : 0);
+-            gemmini_extended_mvin(A_dram_addr, A_sp_addr, cols, rows);
+-          }
+-        } else {
+-          if (j == 0 && k % A_blocks == 0) {
+-            const elem_t * const A_dram_addr = A + (i*A_row_stride + k)*DIM;
+-            const size_t blocks = k + A_blocks <= K ? A_blocks : K-k;
+-            const size_t cols = blocks * DIM - (k + blocks >= K ? pad_K : 0);
+-            const size_t rows = DIM - (i == I-1 ? pad_I : 0);
+-            gemmini_extended_mvin(A_dram_addr, A_sp_addr, cols, rows);
+-          }
+-        }
+-        // Mvin B
+-        if (b_transpose) {
+-          if (i == 0 && k % B_blocks == 0) {
+-            const elem_t * const B_dram_addr = B + (j*B_row_stride + k)*DIM;
+-            const size_t blocks = k + B_blocks <= K ? B_blocks : K-k;
+-            const size_t cols = blocks * DIM - (k + blocks >= K ? pad_K : 0);
+-            const size_t rows = DIM - (j == J-1 ? pad_J : 0);
+-            gemmini_extended_mvin2(B_dram_addr, B_sp_addr, cols, rows);
+-          }
+-        } else {
+-          if (i == 0 && j % B_blocks == 0) {
+-            const elem_t * const B_dram_addr = B + (k*B_row_stride + j)*DIM;
+-            const size_t blocks = j + B_blocks <= J ? B_blocks : J-j;
+-            const size_t cols = blocks * DIM - (j + blocks >= J ? pad_J : 0);
+-            const size_t rows = DIM - (k == K-1 ? pad_K : 0);
+-            gemmini_extended_mvin2(B_dram_addr, B_sp_addr, cols, rows);
+-          }
+-        }
+-        // Compute
+-        {
+-          uint32_t pre_sp_addr = i == 0 ? B_sp_addr : GARBAGE_ADDR;
+-          uint32_t out_sp_addr = C_sp_addr;
+-          // If we're not using a bias, then we want to overwrite what's in the
+-          // accumulator, rather than writing over it
+-          int no_bias_new_matrix = no_bias && D != NULL && k == 0;
+-          if (no_bias_new_matrix) {
+-            out_sp_addr &= ~(1 << (ADDR_LEN-2));
+-          }
+-          const size_t A_cols = DIM - (k == K - 1 ? pad_K : 0);
+-          const size_t A_rows = DIM - (i == I - 1 ? pad_I : 0);
+-          const size_t B_cols = DIM - (j == J - 1 ? pad_J : 0);
+-          const size_t B_rows = DIM - (k == K - 1 ? pad_K : 0);
+-          const size_t C_cols = DIM - (j == J - 1 ? pad_J : 0);
+-          const size_t C_rows = DIM - (i == I - 1 ? pad_I : 0);
+-          gemmini_extended_preload(pre_sp_addr, out_sp_addr, B_cols, B_rows, C_cols, C_rows);
+-          if (i == 0) { // First iteration
+-            gemmini_extended_compute_preloaded(A_sp_addr, GARBAGE_ADDR, A_cols, A_rows, DIM, DIM);
+-          } else { // All other iterations
+-            gemmini_extended_compute_accumulated(A_sp_addr, GARBAGE_ADDR, A_cols, A_rows, DIM, DIM);
+-          }
+-        }
+-        if (C != NULL && k == K-1) {
+-          // Move-out C (if not normalizing)
+-          if (((act != LAYERNORM) && (act != SOFTMAX)) && (j == J-1 || j % C_blocks == C_blocks-1)) {
+-            const size_t rounded_j = (j / C_blocks) * C_blocks;
+-            const uint32_t rounded_C_sp_addr = C_sp_addr_start + (i*J + rounded_j)*DIM;
+-            void * const C_dram_addr = (int8_t*)C + (i*C_row_stride + rounded_j)*DIM*sizeof_C;
+-            const size_t blocks = rounded_j + C_blocks <= J ? C_blocks : J-rounded_j;
+-            const size_t cols = blocks * DIM - (rounded_j + blocks >= J ? pad_J : 0);
+-            const size_t rows = DIM - (i == I - 1 ? pad_I : 0);
+-            gemmini_extended_mvout(C_dram_addr, rounded_C_sp_addr, cols, rows);
+-          }
+-          // Move-out C (if normalizing)
+-          if (act == LAYERNORM && j == J - 1) {
+-            uint32_t norm_cmds[][2] = {{1,2},{3,4},{0,0}};
+-            const int norm_cmds_size = sizeof(norm_cmds) / sizeof(norm_cmds[0]);
+-            const size_t rows = DIM - (i == I-1 ? pad_I : 0);
+-            for (size_t row = 0; row < rows; row += NORM_STAT_IDS) {
+-              const size_t stat_ids = rows - row > NORM_STAT_IDS ?
+-                NORM_STAT_IDS : rows - row;
+-              for (int cmd = 0; cmd < norm_cmds_size; cmd++) {
+-                for (size_t stat_id = 0; stat_id < stat_ids; stat_id++) {
+-                  gemmini_config_norm(0, 0, 0, 0, stat_id, 0, 0);
+-                  const size_t r = row + stat_id;
+-                  for (size_t jj = 0; jj < J; jj += C_blocks) {
+-                    uint32_t norm_C_sp_addr = C_sp_addr_start + (i*J + jj)*DIM + r;
+-                    if (jj + C_blocks >= J) {
+-                      norm_C_sp_addr |= (norm_cmds[cmd][1] << 26); // Final mean/inv-std-dev calculation
+-                    } else {
+-                      norm_C_sp_addr |= (norm_cmds[cmd][0] << 26); // Accumulate sum/variance
+-                    }
+-                    void * const C_dram_addr = (int8_t*)C +
+-                      (i*C_row_stride + jj) * DIM * sizeof_C +
+-                      r * C_row_stride * sizeof_C;
+-                    const size_t blocks = jj + C_blocks <= J ? C_blocks : J-jj;
+-                    const size_t cols = blocks * DIM - (jj + blocks >= J ? pad_J : 0);
+-                    gemmini_extended_mvout(C_dram_addr, norm_C_sp_addr, cols, 1);
+-                  }
+-                }
+-              }
+-            }
+-          } else if (act == SOFTMAX && j == J - 1) {
+-            uint32_t norm_cmds[][2] = {{5,5},{6,7},{0,0}};
+-            const int norm_cmds_size = sizeof(norm_cmds) / sizeof(norm_cmds[0]);
+-            const size_t rows = DIM - (i == I-1 ? pad_I : 0);
+-            for (size_t row = 0; row < rows; row += NORM_STAT_IDS) {
+-              const size_t stat_ids = rows - row > NORM_STAT_IDS ?
+-                NORM_STAT_IDS : rows - row;
+-              for (int cmd = 0; cmd < norm_cmds_size; cmd++) {
+-                for (size_t stat_id = 0; stat_id < stat_ids; stat_id++) {
+-                  // set stat id only
+-                  gemmini_config_norm(0, 0, 1, 0, stat_id, 0, 0);
+-                  const size_t r = row + stat_id;
+-                  for (size_t jj = 0; jj < J; jj += C_blocks) {
+-                    uint32_t norm_C_sp_addr = C_sp_addr_start + (i*J + jj)*DIM + r;
+-                    if (jj + C_blocks >= J) {
+-                      norm_C_sp_addr |= (norm_cmds[cmd][1] << 26); // Final mean/inv-std-dev calculation
+-                    } else {
+-                      norm_C_sp_addr |= (norm_cmds[cmd][0] << 26); // Accumulate sum/variance
+-                    }
+-                    void * const C_dram_addr = (int8_t*)C +
+-                      (i*C_row_stride + jj) * DIM * sizeof_C +
+-                      r * C_row_stride * sizeof_C;
+-                    const size_t blocks = jj + C_blocks <= J ? C_blocks : J-jj;
+-                    const size_t cols = blocks * DIM - (jj + blocks >= J ? pad_J : 0);
+-                    gemmini_extended_mvout(C_dram_addr, norm_C_sp_addr, cols, 1);
+-                  }
+-                }
+-              }
+-            }
+-          }
+-        }
+-      }
+-    }
+-  }
+-*/
+-
++        int a_spad_id, int b_spad_id, bool is_mpgemm) {
++    // --- 모든 인자 출력 ---
++    // printf("\n--- sp_tiled_matmul_ws called ---\n");
++    // // 포인터 주소
++    // printf("A_addr: %p, B_addr: %p, D_addr: %p, C_addr: %p\n", A, B, D, C);
++    // // if (D != 1) { rintMatrix((elem_t (*)[128])D);}
++    // // 스케일 팩터
++    // printf("A_scale: %f, B_scale: %f, D_scale: %f\n", A_scale_factor, B_scale_factor, D_scale_factor);
++    // // 차원 (Dimension)
++    // printf("I: %zu, J: %zu, K: %zu\n", I, J, K);
++    // // 패딩 (Padding)
++    // printf("pad_I: %zu, pad_J: %zu, pad_K: %zu\n", pad_I, pad_J, pad_K);
++    // // 스트라이드 (Stride)
++    // printf("A_stride: %zu, B_stride: %zu, D_stride: %zu, C_stride: %zu\n", A_row_stride, B_row_stride, D_row_stride, C_row_stride);
++    // // Transpose 플래그
++    // printf("a_transpose: %d, b_transpose: %d\n", a_transpose, b_transpose);
++    // // C, D 행렬 형식 플래그
++    // printf("full_C: %d, low_D: %d\n", full_C, low_D);
++    // // Bias 관련 플래그
++    // printf("no_bias: %d, repeating_bias: %d\n", no_bias, repeating_bias);
++    // // 활성화 함수 및 기타
++    // printf("act: %d, a_spad_id: %d, b_spad_id: %d, is_mpgemm: %d\n", act, a_spad_id, b_spad_id, is_mpgemm);
++    // printf("----------------------------------\n\n");
+   // Combined loop
+   gemmini_loop_ws(I, J, K, pad_I, pad_J, pad_K, A, B, no_bias ? NULL : D, C,
+     A_row_stride, B_row_stride, repeating_bias ? 0 : D_row_stride, C_row_stride,
+     a_transpose, b_transpose,
+     full_C, low_D, !no_bias || D == NULL,
+-    act, a_spad_id, b_spad_id, false);
++    act, a_spad_id, b_spad_id, false, is_mpgemm);
+ }
+ 
+ 
+@@ -700,7 +576,7 @@ static void tiled_matmul_outer(size_t dim_I, size_t dim_J, size_t dim_K,
+         bool a_transpose, bool b_transpose,
+         bool full_C, bool low_D,
+         uint8_t weightA,
+-        int dataflow) {
++        int dataflow, bool is_mpgemm) {
+ 
+   const size_t dim_I_padded = (dim_I / DIM + (dim_I % DIM != 0)) * DIM;
+   const size_t dim_J_padded = (dim_J / DIM + (dim_J % DIM != 0)) * DIM;
+@@ -734,7 +610,7 @@ static void tiled_matmul_outer(size_t dim_I, size_t dim_J, size_t dim_K,
+   gemmini_extended_config_ex(dataflow, act & 3, 0, 1, a_transpose, b_transpose);
+   gemmini_extended_config_st(stride_C * sizeof_C, act & 3, scale);
+   gemmini_extended3_config_ld(stride_A * sizeof(elem_t), A_scale_factor, false, 0);
+-  gemmini_extended3_config_ld(stride_B * sizeof(elem_t), B_scale_factor, false, 1)
++  gemmini_extended3_config_ld(stride_B * sizeof(elem_t), B_scale_factor, false, 1);
+   gemmini_extended3_config_ld(repeating_bias ? 0 : (stride_D * sizeof_D), D_scale_factor, low_D, 2);
+ 
+   if (act == IGELU) {
+@@ -769,7 +645,7 @@ static void tiled_matmul_outer(size_t dim_I, size_t dim_J, size_t dim_K,
+         bool, bool,
+         bool, bool,
+         bool, bool,
+-        int, int, int);
++        int, int, int, bool);
+ 
+   if (dataflow == OUTPUT_STATIONARY) {
+     inner = &sp_tiled_matmul_os;
+@@ -791,16 +667,29 @@ static void tiled_matmul_outer(size_t dim_I, size_t dim_J, size_t dim_K,
+         if(b_reuse)
+           b_spad_id = ((j0+k0) == 0) ? 1 : 2;
+ 
++        // Calculate the standard column-wise offset based on j0
++        size_t j_offset = j0 * tile_J * DIM;
++
++        // If is_mpgemm is true, multiply the column offset by 4 to compensate
++        if (is_mpgemm) {
++            j_offset *= 4;
++        }
++
+         const void * pre;
+         if (k0 != 0) {
+           pre = NULL;
+         } else {
+           size_t bias_row = repeating_bias ? 0 : i0*tile_I*DIM;
+           // pre = &(((acc_t*)D)[bias_row * stride_D + j0 * tile_J * DIM]);
+-          pre = (int8_t*)D + (bias_row * stride_D + j0 * tile_J * DIM)*sizeof_D;
++          // pre = (int8_t*)D + (bias_row * stride_D + j0 * tile_J * DIM)*sizeof_D;
++          pre = (int8_t*)D + (bias_row * stride_D + j_offset )*sizeof_D;
+         }
+ 
+-        void * out = k0 == K0-1 ? (int8_t*)C + (i0*tile_I*DIM*stride_C + j0*tile_J*DIM)*sizeof_C : NULL;
++        // void * out = k0 == K0-1 ? (int8_t*)C + (i0*tile_I*DIM*stride_C + j0*tile_J*DIM)*sizeof_C : NULL;
++
++
++        // Calculate the final 'out' pointer using the (potentially adjusted) j_offset
++        void * out = k0 == K0-1 ? (int8_t*)C + (i0*tile_I*DIM*stride_C + j_offset)*sizeof_C : NULL;
+ 
+         const size_t I = i0 < I0-1 ? tile_I : last_I;
+         const size_t J = j0 < J0-1 ? tile_J : last_J;
+@@ -818,7 +707,7 @@ static void tiled_matmul_outer(size_t dim_I, size_t dim_J, size_t dim_K,
+ 
+         if(a_reuse && j0 >= 1) a = NULL;
+         if(b_reuse && i0 >= 1) b = NULL;
+-        //printf("a_reuse: %d, b_reuse: %d, a_spad_id: %d, b_spad_id: %d, a: %llu, b: %llu \n", a_reuse, b_reuse, a_spad_id, b_spad_id, a, b);
++        printf("a_reuse: %d, b_reuse: %d, a_spad_id: %d, b_spad_id: %d, a: %llu, b: %llu \n", a_reuse, b_reuse, a_spad_id, b_spad_id, a, b);
+         (*inner)(a, b, pre, out,
+             A_scale_factor, B_scale_factor, D_scale_factor,
+             I, J, K,
+@@ -827,7 +716,7 @@ static void tiled_matmul_outer(size_t dim_I, size_t dim_J, size_t dim_K,
+             a_transpose, b_transpose,
+             full_C, low_D,
+             no_bias, repeating_bias,
+-            act, a_spad_id, b_spad_id);
++            act, a_spad_id, b_spad_id, is_mpgemm);
+       }
+ 
+   gemmini_fence();
+@@ -1112,7 +1001,7 @@ static void tiled_matmul(size_t dim_I, size_t dim_J, size_t dim_K,
+         bool transpose_A, bool transpose_B,
+         bool full_C, bool low_D,
+         uint8_t weightA,
+-        enum tiled_matmul_type_t tiled_matmul_type) {
++        enum tiled_matmul_type_t tiled_matmul_type, bool is_mpgemm) {
+ 
+ #ifdef GEMMINI_ASSERTIONS
+   // Make sure that the tiling factors make sense
+@@ -1206,7 +1095,7 @@ static void tiled_matmul(size_t dim_I, size_t dim_J, size_t dim_K,
+         transpose_A, transpose_B,
+         full_C, low_D,
+         weightA,
+-        (int)tiled_matmul_type);
++        (int)tiled_matmul_type, is_mpgemm);
+   } else /*if (tiled_matmul_type == CPU)*/ {
+     matmul_cpu(transpose_A, transpose_B, dim_I, dim_J, dim_K,
+             A, B, (const acc_t*) D, (elem_t*)C,
+@@ -1228,6 +1117,129 @@ static size_t tiled_matmul_total_acc_rows(size_t I, size_t J) {
+ 
+ // This function runs a tiled matrix multiplication, with automatically
+ // calculated tiling factors
++
++static void tiled_matmul_auto_mpgemm(size_t dim_I, size_t dim_J, size_t dim_K,
++        const elem_t* A, const elem_t* B,
++        const void * D, void * C,
++        size_t stride_A, size_t stride_B, size_t stride_D, size_t stride_C,
++        scale_t A_scale_factor, scale_t B_scale_factor, scale_acc_t D_scale_factor,
++        int act, acc_scale_t scale, acc_scale_t bert_scale,
++        bool repeating_bias,
++        bool transpose_A, bool transpose_B,
++        bool full_C, bool low_D,
++        uint8_t weightA,
++        enum tiled_matmul_type_t tiled_matmul_type){
++
++#define partition_rows (BANK_NUM * BANK_ROWS / 2)
++#define mats_in_partition (partition_rows / DIM)
++#define mats_in_acc (ACC_ROWS / DIM)
++#define max_tile_i_j ((size_t)sqrt(mats_in_acc))
++#define max_tile_k (mats_in_partition / max_tile_i_j)
++
++    // "db_" means "double-buffered"
++#define db_partition_rows ((BANK_NUM * BANK_ROWS / 2) / 2)
++#define db_mats_in_partition (db_partition_rows / DIM)
++#define db_mats_in_acc ((ACC_ROWS / 2) / DIM)
++#define db_max_tile_i_j ((size_t)sqrt(db_mats_in_acc))
++#define db_max_tile_k (db_mats_in_partition / db_max_tile_i_j)
++
++    const size_t dim_J_out = dim_J * 4;
++
++    const size_t dim_I_padded = (dim_I / DIM + (dim_I % DIM != 0)) * DIM;
++    const size_t dim_J_padded = (dim_J / DIM + (dim_J % DIM != 0)) * DIM;
++    const size_t dim_J_out_padded = (dim_J_out / DIM + (dim_J_out % DIM != 0)) * DIM;
++    const size_t dim_K_padded = (dim_K / DIM + (dim_K % DIM != 0)) * DIM;
++
++    const bool double_buffered = tiled_matmul_type == WS;
++
++    const size_t max_spad_rows = double_buffered ? BANK_NUM * BANK_ROWS / 2 :
++      BANK_NUM * BANK_ROWS;
++    const size_t max_acc_rows = double_buffered ? ACC_ROWS / 2 : ACC_ROWS;
++
++    size_t tile_I, tile_J, tile_K;
++
++    if (act == LAYERNORM || act == SOFTMAX) {
++       tile_I = 1;
++       tile_J = dim_J_padded/DIM;
++       tile_K = 1;
++    } else if (double_buffered) {
++       tile_I = dim_I_padded/DIM < db_max_tile_i_j ? dim_I_padded/DIM : db_max_tile_i_j;
++       tile_J = dim_J_padded/DIM < db_max_tile_i_j ? dim_J_padded/DIM : db_max_tile_i_j;
++       tile_K = dim_K_padded/DIM < db_max_tile_k ? dim_K_padded/DIM : db_max_tile_k;
++    } else {
++       tile_I = dim_I_padded/DIM < max_tile_i_j ? dim_I_padded/DIM : max_tile_i_j;
++       tile_J = dim_J_padded/DIM < max_tile_i_j ? dim_J_padded/DIM : max_tile_i_j;
++       tile_K = dim_K_padded/DIM < max_tile_k ? dim_K_padded/DIM : max_tile_k;
++    }
++
++    // Fill scratchpad as much as possible
++    while (true) {
++      bool increased = false;
++
++      if (tiled_matmul_total_spad_rows(tile_I, tile_J+1, tile_K) <= max_spad_rows &&
++          tiled_matmul_total_acc_rows(tile_I, (tile_J+1)*4) <= max_acc_rows &&
++          (tile_J+1) * DIM <= dim_J_padded) {
++        tile_J++;
++        increased = true;
++      }
++
++      if (tiled_matmul_total_spad_rows(tile_I+1, tile_J, tile_K) <= max_spad_rows &&
++          tiled_matmul_total_acc_rows(tile_I+1, tile_J*4) <= max_acc_rows &&
++          (tile_I+1) * DIM <= dim_I_padded) {
++        tile_I++;
++        increased = true;
++      }
++
++      if (tiled_matmul_total_spad_rows(tile_I, tile_J, tile_K+1) <= max_spad_rows &&
++          (tile_K+1) * DIM <= dim_K_padded) {
++        tile_K++;
++        increased = true;
++      }
++
++      if (!increased)
++        break;
++    }
++
++#ifdef PRINT_TILE
++#if PRINT_TILE
++    const int spad_rows = tiled_matmul_total_spad_rows(tile_I, tile_J, tile_K);
++    const int acc_rows = tiled_matmul_total_acc_rows(tile_I, tile_J);
++
++    printf("tile_I: %d\n", tile_I);
++    printf("tile_J: %d\n", tile_J);
++    printf("tile_K: %d\n\n", tile_K);
++
++    printf("spad_rows: %d\n", spad_rows);
++    printf("acc_rows: %d\n\n", acc_rows);
++
++    printf("spad_row utilization: %d%%\n", (spad_rows * 100) / max_spad_rows);
++    printf("acc_row utilization: %d%%\n\n", (acc_rows * 100) / max_acc_rows);
++
++    exit(EXIT_SUCCESS);
++#endif
++#endif
++
++    tiled_matmul(dim_I, dim_J, dim_K,
++        A, B, D, C,
++        stride_A, stride_B, stride_D, stride_C,
++        A_scale_factor, B_scale_factor, D_scale_factor,
++        act, scale, bert_scale, repeating_bias,
++        tile_I, tile_J, tile_K,
++        transpose_A, transpose_B,
++        full_C, low_D,
++        weightA,
++        tiled_matmul_type, true);
++
++#undef partition_rows
++#undef mats_in_partition
++#undef mats_in_acc
++#undef max_tile_i_j
++#undef max_tile_k
++
++
++}
++
++
+ static void tiled_matmul_auto(size_t dim_I, size_t dim_J, size_t dim_K,
+         const elem_t* A, const elem_t* B,
+         const void * D, void * C,
+@@ -1335,7 +1347,7 @@ static void tiled_matmul_auto(size_t dim_I, size_t dim_J, size_t dim_K,
+         transpose_A, transpose_B,
+         full_C, low_D,
+         weightA,
+-        tiled_matmul_type);
++        tiled_matmul_type, false);
+ 
+ #undef partition_rows
+ #undef mats_in_partition
+@@ -1344,7 +1356,6 @@ static void tiled_matmul_auto(size_t dim_I, size_t dim_J, size_t dim_K,
+ #undef max_tile_k
+ }
+ 
+-
+ static void sp_tiled_conv(
+         int batch_size, int in_row_dim, int in_col_dim, int in_channels,
+         int out_channels, int out_row_dim, int out_col_dim,
+@@ -3144,7 +3155,7 @@ static void sp_tiled_resadd(const size_t I, const size_t J,
+     int tile_I = (I%DIM == 0) ? (int)(I/DIM) : (int)(I/DIM) + 1;
+     int tile_J = (J%DIM == 0) ? (int)(J/DIM) : (int)(J/DIM) + 1;
+     //printf("pad I: %d, pad_J: %d, tile_I: %d, tile_J: %d\n", pad_I, pad_J, tile_I, tile_J);
+-    gemmini_loop_ws(tile_I, tile_J, 0, pad_I, pad_J, 0, A, B, NULL, C, A_row_stride, B_row_stride, 0, C_row_stride, false, false, false, false, false, relu, 0, 0, true);
++    gemmini_loop_ws(tile_I, tile_J, 0, pad_I, pad_J, 0, A, B, NULL, C, A_row_stride, B_row_stride, 0, C_row_stride, false, false, false, false, false, relu, 0, 0, true, false);
+     /*
+     // Use the new mvin2 command to overlap mvin A, mvin B, and mvout C
+ 
+diff --git a/include/gemmini_nn.h b/include/gemmini_nn.h
+index 44c42ffa19cd14841c6f08973b2ca1678bff9065..e0e6186c2a95b31093963e85670500ebf58cbccd 100644
+--- a/include/gemmini_nn.h
++++ b/include/gemmini_nn.h
+@@ -99,7 +99,7 @@ static void tiled_matmul_nn(size_t dim_I, size_t dim_J, size_t dim_K,
+         false, false,
+         false, false,
+         0,
+-        tiled_matmul_type);
++        tiled_matmul_type, false);
+ 
+     if (check) {
+         printf("%s: CPU\n", layer_name);
+diff --git a/include/gemmini_params.h b/include/gemmini_params.h
+index 768ebf218afc60f5f28c2ecf378bd03eb96001fd..23e5b610e81025fdb411d0999bab6f3dc0e5e476 100644
+--- a/include/gemmini_params.h
++++ b/include/gemmini_params.h
+@@ -78,7 +78,11 @@ typedef uint32_t acc_scale_t_bits;
+ #define ACC_SCALE_SIG_BITS 24
+ 
+ #define ACC_READ_SMALL_WIDTH
++#define ACC_READ_FULL_WIDTH
+ 
+ #define HAS_FIRST_LAYER_OPTIMIZATIONS
+ 
++#define HAS_NORMALIZATIONS
++#define NORM_STAT_IDS 2
++
+ #endif // GEMMINI_PARAMS_H

@@ -1,0 +1,47 @@
+diff --git a/boards/prototype/base-workloads/br-base/buildroot-config b/boards/prototype/base-workloads/br-base/buildroot-config
+index 9aaf4a28f320c4a9742fefdd20bc8cd26c093e16..2b6d931fb863ef558c4f7309a50af565605d2854 100644
+--- a/boards/prototype/base-workloads/br-base/buildroot-config
++++ b/boards/prototype/base-workloads/br-base/buildroot-config
+@@ -6,7 +6,7 @@ BR2_RISCV_64=y
+ BR2_RISCV_ABI_LP64D=y
+ BR2_ARCH_IS_64=y
+ 
+-BR2_TARGET_GENERIC_ROOT_PASSWD="fpga"
++BR2_TARGET_GENERIC_ROOT_PASSWD=""
+ 
+ BR2_GENERATE_LOCALE=""
+ BR2_PACKAGE_E2FSPROGS=y
+@@ -39,6 +39,9 @@ BR2_TOOLCHAIN_EXTERNAL_HAS_SSP=y
+ BR2_TOOLCHAIN_EXTERNAL_PATH="$(RISCV)"
+ BR2_TOOLCHAIN_EXTERNAL_PREFIX="$(ARCH)-unknown-linux-gnu"
+ BR2_TOOLCHAIN_EXTERNAL_PREINSTALLED=y
++# conda 툴체인이 gfortran/OpenMP를 가지므로 선언 (없으면 buildroot strict check가 exit 1)
++BR2_TOOLCHAIN_EXTERNAL_FORTRAN=y
++BR2_TOOLCHAIN_EXTERNAL_OPENMP=y
+ BR2_TOOLCHAIN_EXTRA_EXTERNAL_LIBS=""
+ BR2_TOOLCHAIN_HAS_FULL_GETTEXT=y
+ BR2_TOOLCHAIN_HAS_NATIVE_RPC=y
+diff --git a/boards/prototype/base-workloads/br-base/linux-config b/boards/prototype/base-workloads/br-base/linux-config
+index 23b863dc4722c1740f3e1e956185e8ed5d0ccf8a..6658e0adb56f0af5764456c9cd9c74857a23f36a 100644
+--- a/boards/prototype/base-workloads/br-base/linux-config
++++ b/boards/prototype/base-workloads/br-base/linux-config
+@@ -5,6 +5,7 @@ CONFIG_DEBUG_SECTION_MISMATCH=y
+ CONFIG_DEFAULT_HOSTNAME="ucb"
+ # CONFIG_DRM is not set
+ CONFIG_EXT2_FS=y
++CONFIG_EXT4_FS=y
+ # CONFIG_FB is not set
+ # CONFIG_HID_GENERIC is not set
+ # CONFIG_HWMON is not set
+@@ -15,7 +16,10 @@ CONFIG_I2C_SLAVE=y
+ # CONFIG_INPUT_MOUSE is not set
+ # CONFIG_INPUT_MOUSEDEV is not set
+ # CONFIG_KEYS is not set
+-# CONFIG_MMC is not set
++CONFIG_MMC=y
++CONFIG_MMC_BLOCK=y
++CONFIG_MMC_SPI=y
++CONFIG_SPI_SIFIVE=y
+ # CONFIG_NET is not set
+ CONFIG_NR_CPUS=32
+ # CONFIG_NVMEM_SYSFS is not set

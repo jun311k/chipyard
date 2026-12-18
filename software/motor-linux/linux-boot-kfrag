@@ -1,0 +1,21 @@
+# RocketMotorSaturnVCU118Config is a single-core FPGA target.  Keep the
+# early-boot path simple and deterministic; the stock RISC-V defconfig enables
+# SMP, vmapped stacks, and several heavyweight debug checks that are not useful
+# for this target and triggered an initramfs-unpack kworker crash.
+# CONFIG_SMP is not set
+# CONFIG_VMAP_STACK is not set
+# CONFIG_DEBUG_SPINLOCK is not set
+# CONFIG_DEBUG_PAGEALLOC is not set
+# CONFIG_DEBUG_VM is not set
+# CONFIG_DEBUG_VM_PGFLAGS is not set
+# CONFIG_DEBUG_VM_PGTABLE is not set
+# CONFIG_DEBUG_MEMORY_INIT is not set
+# CONFIG_DEBUG_LIST is not set
+# CONFIG_DEBUG_PLIST is not set
+# CONFIG_DEBUG_SG is not set
+
+# The complete root filesystem is already in initramfs.  The boot ROM has
+# finished reading the SD card before Linux starts, so the first bring-up image
+# does not probe the same SPI SD interface again.
+# CONFIG_MMC is not set
+# CONFIG_SPI_DEBUG is not set

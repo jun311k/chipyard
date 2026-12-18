@@ -8,8 +8,14 @@
 #define DEBUG
 #include "kprintf.h"
 
-// Total payload in B
+// Total payload in B.
+// 부트롬은 이 크기를 "무조건" 섹터34부터 복사한다 (실제 payload 크기를 모르므로).
+// 400kHz SPI 기준 대략 1MiB ≈ 21초, 30MiB ≈ 10분.
+// → 리눅스 이미지(~28MiB)는 30MiB 필요, 베어메탈(수십 KB)은 1MiB면 충분.
+// Makefile 의 PAYLOAD_SIZE_B 로 오버라이드한다 (Configs.scala 의 WithSDBootPayloadBytes).
+#ifndef PAYLOAD_SIZE_B
 #define PAYLOAD_SIZE_B (30 << 20) // default: 30MiB
+#endif
 // A sector is 512 bytes, so (1 << 11) * 512B = 1 MiB
 #define SECTOR_SIZE_B 512
 // Payload size in # of sectors

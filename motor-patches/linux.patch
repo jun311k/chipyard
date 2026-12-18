@@ -1,0 +1,22 @@
+diff --git a/drivers/perf/riscv_pmu_sbi.c b/drivers/perf/riscv_pmu_sbi.c
+index 96c7f670c8f0d1821277a303abbdffdc517c9e25..2a3f4ece120804d7172893dd739d8a727b8613d5 100644
+--- a/drivers/perf/riscv_pmu_sbi.c
++++ b/drivers/perf/riscv_pmu_sbi.c
+@@ -770,7 +770,7 @@ static int pmu_sbi_starting_cpu(unsigned int cpu, struct hlist_node *node)
+ 	if (sysctl_perf_user_access == SYSCTL_LEGACY)
+ 		csr_write(CSR_SCOUNTEREN, 0x7);
+ 	else
+-		csr_write(CSR_SCOUNTEREN, 0x2);
++		csr_write(CSR_SCOUNTEREN, 0x7);
+ 
+ 	/* Stop all the counters so that they can be enabled from perf */
+ 	pmu_sbi_stop_all(pmu);
+@@ -980,7 +980,7 @@ static void riscv_pmu_update_counter_access(void *info)
+ 	if (sysctl_perf_user_access == SYSCTL_LEGACY)
+ 		csr_write(CSR_SCOUNTEREN, 0x7);
+ 	else
+-		csr_write(CSR_SCOUNTEREN, 0x2);
++		csr_write(CSR_SCOUNTEREN, 0x7);
+ }
+ 
+ static int riscv_pmu_proc_user_access_handler(struct ctl_table *table,

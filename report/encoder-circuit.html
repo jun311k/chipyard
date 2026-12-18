@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<title>position 이 만들어지는 회로</title>
+<style>
+  html,body{margin:0;padding:0;background:#fcfcfb;}
+  svg{display:block;}
+  text{font-family:'Noto Sans CJK KR','Noto Sans KR',sans-serif;}
+  .mono{font-family:'Noto Sans Mono CJK KR','DejaVu Sans Mono',monospace;}
+</style>
+</head>
+<body data-palette="#2a78d6,#eb6834">
+<svg width="2800" height="1560" viewBox="0 0 1400 780" xmlns="http://www.w3.org/2000/svg">
+  <rect x="0" y="0" width="1400" height="780" fill="#fcfcfb"/>
+
+  <text x="48" y="52" font-size="32" font-weight="700" fill="#0b0b0b">position 이 만들어지는 회로</text>
+  <text x="48" y="86" font-size="18" fill="#52514e">엔코더 핀 2개 → 동기화 → quadrature 디코더 → ±1 카운터 → TileLink.  파랑 = A 계열, 주황 = B 계열, 검정 = 합쳐진 결과.</text>
+
+  <!-- ══════ 구역 라벨 ══════ -->
+  <g font-size="14" font-weight="600" fill="#898781">
+    <text x="48" y="132">① 2단 동기화</text>
+    <text x="556" y="132">② quadrature 디코더</text>
+    <text x="890" y="132">③ 누적</text>
+    <text x="1140" y="132">④ 버스</text>
+  </g>
+  <g font-size="14" fill="#898781">
+    <text x="48" y="150">메타스테이빌리티 방지</text>
+    <text x="556" y="150">방향 판정 — 조합 논리뿐, 상태 없음</text>
+    <text x="890" y="150">32비트 업/다운</text>
+    <text x="1140" y="150">CPU 가 읽는 곳</text>
+  </g>
+
+  <!-- ══════ ① 동기화 체인 ══════ -->
+  <!-- A 경로 (파랑) -->
+  <text x="44" y="196" font-size="15" font-weight="700" fill="#2a78d6">encA</text>
+  <text x="44" y="213" font-size="11" fill="#898781">칩 밖</text>
+  <g stroke="#2a78d6" stroke-width="2" fill="none">
+    <path d="M 86 190 L 136 190"/><path d="M 190 190 L 210 190"/><path d="M 264 190 L 330 190"/><path d="M 384 190 L 470 190"/>
+  </g>
+  <circle cx="82" cy="190" r="4" fill="#2a78d6"/>
+  <g fill="#ffffff" stroke="#2a78d6" stroke-width="1.6">
+    <rect x="136" y="167" width="54" height="46" rx="6"/>
+    <rect x="210" y="167" width="54" height="46" rx="6"/>
+    <rect x="330" y="167" width="54" height="46" rx="6"/>
+  </g>
+  <g fill="#2a78d6"><path d="M 136 201 L 146 205 L 136 209 Z"/><path d="M 210 201 L 220 205 L 210 209 Z"/><path d="M 330 201 L 340 205 L 330 209 Z"/></g>
+  <g font-size="13" fill="#52514e" text-anchor="middle"><text x="163" y="190">FF</text><text x="237" y="190">FF</text><text x="357" y="190">FF</text></g>
+  <text x="297" y="180" font-size="14" font-weight="700" fill="#2a78d6" text-anchor="middle">aSync</text>
+  <text x="427" y="180" font-size="14" font-weight="700" fill="#2a78d6" text-anchor="middle">aPrev</text>
+
+  <!-- B 경로 (주황) -->
+  <text x="44" y="306" font-size="15" font-weight="700" fill="#eb6834">encB</text>
+  <text x="44" y="323" font-size="11" fill="#898781">칩 밖</text>
+  <g stroke="#eb6834" stroke-width="2" fill="none">
+    <path d="M 86 300 L 136 300"/><path d="M 190 300 L 210 300"/><path d="M 264 300 L 330 300"/><path d="M 384 300 L 470 300"/>
+  </g>
+  <circle cx="82" cy="300" r="4" fill="#eb6834"/>
+  <g fill="#ffffff" stroke="#eb6834" stroke-width="1.6">
+    <rect x="136" y="277" width="54" height="46" rx="6"/>
+    <rect x="210" y="277" width="54" height="46" rx="6"/>
+    <rect x="330" y="277" width="54" height="46" rx="6"/>
+  </g>
+  <g fill="#eb6834"><path d="M 136 311 L 146 315 L 136 319 Z"/><path d="M 210 311 L 220 315 L 210 319 Z"/><path d="M 330 311 L 340 315 L 330 319 Z"/></g>
+  <g font-size="13" fill="#52514e" text-anchor="middle"><text x="163" y="300">FF</text><text x="237" y="300">FF</text><text x="357" y="300">FF</text></g>
+  <text x="297" y="290" font-size="14" font-weight="700" fill="#eb6834" text-anchor="middle">bSync</text>
+  <text x="427" y="290" font-size="14" font-weight="700" fill="#eb6834" text-anchor="middle">bPrev</text>
+
+  <!-- 동기화 구간 강조 -->
+  <rect x="128" y="158" width="144" height="64" rx="8" fill="none" stroke="#b9b8b3" stroke-width="1" stroke-dasharray="4 3"/>
+  <rect x="128" y="268" width="144" height="64" rx="8" fill="none" stroke="#b9b8b3" stroke-width="1" stroke-dasharray="4 3"/>
+  <text x="200" y="240" font-size="12" fill="#898781" text-anchor="middle">2단 = 안전</text>
+  <text x="357" y="240" font-size="12" fill="#898781" text-anchor="middle">1단 = 기억</text>
+
+  <!-- ══════ ② 디코더 ══════ -->
+  <!-- XOR1: aPrev ^ bSync -->
+  <path d="M 568 172 Q 590 196 568 220 L 580 220 Q 608 220 614 196 Q 608 172 580 172 Z" fill="#ffffff" stroke="#52514e" stroke-width="1.6"/>
+  <path d="M 560 172 Q 582 196 560 220" fill="none" stroke="#52514e" stroke-width="1.6"/>
+  <g stroke="#2a78d6" stroke-width="2"><path d="M 520 182 L 573 182"/></g>
+  <g stroke="#eb6834" stroke-width="2"><path d="M 520 210 L 573 210"/></g>
+  <text x="516" y="186" font-size="13" font-weight="700" fill="#2a78d6" text-anchor="end">aPrev</text>
+  <text x="516" y="214" font-size="13" font-weight="700" fill="#eb6834" text-anchor="end">bSync</text>
+  <text x="591" y="200" font-size="12" fill="#52514e" text-anchor="middle">=1</text>
+
+  <!-- XOR2: bPrev ^ aSync -->
+  <path d="M 568 296 Q 590 320 568 344 L 580 344 Q 608 344 614 320 Q 608 296 580 296 Z" fill="#ffffff" stroke="#52514e" stroke-width="1.6"/>
+  <path d="M 560 296 Q 582 320 560 344" fill="none" stroke="#52514e" stroke-width="1.6"/>
+  <g stroke="#eb6834" stroke-width="2"><path d="M 520 306 L 573 306"/></g>
+  <g stroke="#2a78d6" stroke-width="2"><path d="M 520 334 L 573 334"/></g>
+  <text x="516" y="310" font-size="13" font-weight="700" fill="#eb6834" text-anchor="end">bPrev</text>
+  <text x="516" y="338" font-size="13" font-weight="700" fill="#2a78d6" text-anchor="end">aSync</text>
+  <text x="591" y="324" font-size="12" fill="#52514e" text-anchor="middle">=1</text>
+
+  <!-- X1 / X2 배선 -->
+  <g stroke="#0b0b0b" stroke-width="1.8" fill="none">
+    <path d="M 614 196 L 660 196 L 660 294"/>
+    <path d="M 660 204 L 740 204"/>
+    <path d="M 660 294 L 740 294"/>
+    <path d="M 614 320 L 690 320 L 690 226"/>
+    <path d="M 690 316 L 740 316"/>
+    <path d="M 690 226 L 740 226"/>
+  </g>
+  <circle cx="660" cy="204" r="3.5" fill="#0b0b0b"/>
+  <circle cx="690" cy="316" r="3.5" fill="#0b0b0b"/>
+  <text x="636" y="190" font-size="13" font-weight="700" fill="#0b0b0b">X1</text>
+  <text x="636" y="338" font-size="13" font-weight="700" fill="#0b0b0b">X2</text>
+
+  <!-- AND1 = up -->
+  <path d="M 745 193 L 770 193 A 22 22 0 0 1 770 237 L 745 237 Z" fill="#ffffff" stroke="#52514e" stroke-width="1.6"/>
+  <circle cx="740" cy="226" r="5" fill="#ffffff" stroke="#52514e" stroke-width="1.6"/>
+  <text x="760" y="220" font-size="12" fill="#52514e" text-anchor="middle">&amp;</text>
+  <path d="M 792 215 L 890 215" stroke="#0b0b0b" stroke-width="2" fill="none"/>
+  <text x="838" y="208" font-size="14" font-weight="700" fill="#0b0b0b" text-anchor="middle">up</text>
+
+  <!-- AND2 = down -->
+  <path d="M 745 283 L 770 283 A 22 22 0 0 1 770 327 L 745 327 Z" fill="#ffffff" stroke="#52514e" stroke-width="1.6"/>
+  <circle cx="740" cy="294" r="5" fill="#ffffff" stroke="#52514e" stroke-width="1.6"/>
+  <text x="760" y="310" font-size="12" fill="#52514e" text-anchor="middle">&amp;</text>
+  <path d="M 792 305 L 890 305" stroke="#0b0b0b" stroke-width="2" fill="none"/>
+  <text x="838" y="298" font-size="14" font-weight="700" fill="#0b0b0b" text-anchor="middle">down</text>
+
+  <!-- ══════ ③ 카운터 ══════ -->
+  <rect x="890" y="180" width="190" height="150" rx="10" fill="#ffffff" stroke="#0b0b0b" stroke-width="1.8"/>
+  <text x="985" y="215" font-size="19" font-weight="700" fill="#0b0b0b" text-anchor="middle">position</text>
+  <text x="985" y="238" font-size="13" fill="#898781" text-anchor="middle">32비트 레지스터</text>
+  <line x1="912" y1="252" x2="1058" y2="252" stroke="#e1e0d9" stroke-width="1"/>
+  <g font-size="13" fill="#52514e" class="mono">
+    <text x="916" y="275">up   → +1</text>
+    <text x="916" y="296">down → −1</text>
+    <text x="916" y="317">둘다0 → 유지</text>
+  </g>
+
+  <!-- ══════ ④ 버스 ══════ -->
+  <path d="M 1080 255 L 1140 255" stroke="#0b0b0b" stroke-width="2" fill="none"/>
+  <path d="M 1148 255 L 1136 250 L 1136 260 Z" fill="#0b0b0b"/>
+  <rect x="1152" y="222" width="196" height="66" rx="10" fill="#fdf0ea" stroke="#eb6834" stroke-width="1.6"/>
+  <text x="1250" y="248" font-size="15" font-weight="700" fill="#0b0b0b" text-anchor="middle">TileLink regmap</text>
+  <text x="1250" y="272" font-size="14" fill="#52514e" text-anchor="middle" class="mono">0x4000 + 0x10</text>
+  <text x="1250" y="308" font-size="13" fill="#898781" text-anchor="middle">→ CPU 가 1 ms 마다 읽음</text>
+
+  <!-- 클럭 각주 -->
+  <text x="48" y="372" font-size="14" fill="#898781">모든 FF 은 75 MHz 시스템 클럭에 동기 — 13.3 ns 마다 한 번씩 판정한다.  디코더는 게이트 4개뿐이고 방향을 기억하는 상태가 없다.</text>
+
+  <!-- ══════ 파형 ══════ -->
+  <line x1="48" y1="400" x2="1352" y2="400" stroke="#e1e0d9" stroke-width="1"/>
+  <text x="48" y="432" font-size="18" font-weight="600" fill="#0b0b0b">이 회로가 실제로 하는 일</text>
+
+  <g font-size="14" font-weight="700" text-anchor="end">
+    <text x="132" y="481" fill="#2a78d6">A</text>
+    <text x="132" y="546" fill="#eb6834">B</text>
+    <text x="132" y="606" fill="#0b0b0b">up</text>
+    <text x="132" y="651" fill="#0b0b0b">down</text>
+    <text x="132" y="702" fill="#0b0b0b">position</text>
+  </g>
+
+  <!-- A: 0,0,1,1,0,0,0,1,1  (high=462 low=492) -->
+  <path d="M 160 492 L 380 492 L 380 462 L 600 462 L 600 492 L 930 492 L 930 462 L 1150 462"
+        fill="none" stroke="#2a78d6" stroke-width="2.5"/>
+  <!-- B: 0,1,1,0,0,1,0,0,1  (high=527 low=557) -->
+  <path d="M 160 557 L 270 557 L 270 527 L 490 527 L 490 557 L 710 557 L 710 527 L 820 527 L 820 557 L 1040 557 L 1040 527 L 1150 527"
+        fill="none" stroke="#eb6834" stroke-width="2.5"/>
+
+  <!-- up 펄스 -->
+  <g fill="#0b0b0b">
+    <rect x="263" y="588" width="14" height="24" rx="2"/><rect x="373" y="588" width="14" height="24" rx="2"/>
+    <rect x="483" y="588" width="14" height="24" rx="2"/><rect x="593" y="588" width="14" height="24" rx="2"/>
+    <rect x="703" y="588" width="14" height="24" rx="2"/>
+  </g>
+  <line x1="160" y1="612" x2="1150" y2="612" stroke="#c3c2b7" stroke-width="1"/>
+  <!-- down 펄스 -->
+  <g fill="#0b0b0b">
+    <rect x="813" y="633" width="14" height="24" rx="2"/><rect x="923" y="633" width="14" height="24" rx="2"/>
+    <rect x="1033" y="633" width="14" height="24" rx="2"/>
+  </g>
+  <line x1="160" y1="657" x2="1150" y2="657" stroke="#c3c2b7" stroke-width="1"/>
+
+  <!-- 상태 라벨 + position 값 -->
+  <g font-size="13" fill="#898781" text-anchor="middle" class="mono">
+    <text x="215" y="443">00</text><text x="325" y="443">01</text><text x="435" y="443">11</text>
+    <text x="545" y="443">10</text><text x="655" y="443">00</text><text x="765" y="443">01</text>
+    <text x="875" y="443">00</text><text x="985" y="443">10</text><text x="1095" y="443">11</text>
+  </g>
+  <g font-size="17" font-weight="700" fill="#0b0b0b" text-anchor="middle">
+    <text x="215" y="702">0</text><text x="325" y="702">1</text><text x="435" y="702">2</text>
+    <text x="545" y="702">3</text><text x="655" y="702">4</text><text x="765" y="702">5</text>
+    <text x="875" y="702">4</text><text x="985" y="702">3</text><text x="1095" y="702">2</text>
+  </g>
+
+  <!-- 방향 전환 마커 -->
+  <line x1="820" y1="452" x2="820" y2="712" stroke="#eb6834" stroke-width="1.6" stroke-dasharray="5 4"/>
+  <text x="828" y="730" font-size="14" font-weight="600" fill="#eb6834">여기서 모터가 역방향으로 뒤집힘 — 다음 천이부터 곧바로 down</text>
+  <text x="160" y="730" font-size="14" fill="#898781">한 번에 한 비트만 바뀐다 (그레이 코드)</text>
+
+  <text x="1352" y="762" font-size="13" fill="#898781" text-anchor="end">MotorControl.scala L83–96 · 채널당 이 회로가 하나씩</text>
+</svg>
+</body>
+</html>

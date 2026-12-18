@@ -1,0 +1,18 @@
+#!/bin/sh
+# This initramfs has no loadable board drivers. devtmpfs is mounted by the
+# kernel, so Buildroot's full /sys modalias scan only adds boot-time VM and VFS
+# load on the single-core FPGA target.
+
+case "$1" in
+  start)
+    echo "Skipping mdev module coldplug: all required drivers are built in"
+    ;;
+  stop|restart)
+    ;;
+  *)
+    echo "Usage: $0 {start|stop|restart}"
+    exit 1
+    ;;
+esac
+
+exit 0
